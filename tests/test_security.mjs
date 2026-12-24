@@ -315,7 +315,7 @@ try {
   const home = await ask(s, '/');
   check(home.headers['x-content-type-options'] === 'nosniff' && /DENY|SAMEORIGIN/.test(home.headers['x-frame-options']) && home.headers['referrer-policy'] && home.headers['cross-origin-opener-policy'] && /base-uri 'self'; object-src 'none'; frame-ancestors 'none'/.test(home.headers['content-security-policy']), 'H-05: the security headers', home.headers);
   check(!home.headers['set-cookie'], 'who only looks gets no cookie', home.headers['set-cookie']);
-  check(!/lynroc|0\.1\.\d/i.test(JSON.stringify(home.headers) + (await ask(s, '/_lyn/health')).text), 'H-04: no version in the headers or in /_lyn/health', [home.headers, (await ask(s, '/_lyn/health')).text]);
+  check(!/lynroc|0\.[1-9]\d*\.\d/i.test(JSON.stringify(home.headers) + (await ask(s, '/_lyn/health')).text), 'H-04: no version in the headers or in /_lyn/health', [home.headers, (await ask(s, '/_lyn/health')).text]);
   const mia3 = await as(s, 3), mine = await ask(s, '/', { headers: { Cookie: mia3 } });
   check(mine.text.includes('Mia') && /private|no-store/.test(mine.headers['cache-control']), 'H-39: no cache keeps the page of an account', mine.headers['cache-control']);
   for (const u of ['/%73taff', '/staff/', '//staff', '/./staff', '/x/../staff']) check((await ask(s, u, { headers: { Cookie: mia3 } })).status >= 300, `H-39: ${u} is no way around a guard`);
