@@ -15,7 +15,7 @@ It is built and tested on macOS with Apple silicon and on Linux (Ubuntu 24.04, x
 - **Storage** on other computers (S3); work on pictures
 - **Mail** with an encrypted connection, a sign-in at the mail server, HTML or attachments
 - **Middleware** of your own, settings for CORS
-- **Checks of input by rules** (`required|email`): write them in Roc
+- **Checks of input by rules** (`required|email`): write them in Roc, and answer with `Lyn.invalid!`, see [Server functions](endpoints.md)
 - **Some of what the examples of the other languages do**: no public holidays in the roster, no pictures of people, reactions or levels of trust in the forum. Nobody can become somebody else without a password in any of them; the other languages have a button for that while developing
 - **A library for tests** of an app, formatting of `.lynroc` files, going to a definition in the editor
 - **Translations**, other formats for numbers and dates

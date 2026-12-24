@@ -44,9 +44,9 @@ static bool flag(int argc, char **argv, const char *name) {
     return false;
 }
 
-static LynApp *open_app(int argc, char **argv) {
+static LynApp *open_app(int argc, char **argv, bool start) {
     LynVal *errors = NULL;
-    LynApp *app = lyn_app_load(folder(argc, argv), &errors);
+    LynApp *app = start ? lyn_app_load(folder(argc, argv), &errors) : lyn_app_open(folder(argc, argv), &errors);
     if (!app) lyn_print_errors(errors);
     lyn_free(errors);
     return app;
@@ -79,29 +79,66 @@ static int serve(int argc, char **argv) {
     return lyn_serve(dir, host, (int)n);
 }
 
+/* Who may use it, from the lines above it */
+static char *who(const LynVal *anns) {
+    const LynVal *roles = lyn_obj_get(lyn_obj_get(anns, "Auth"), "_args"), *perm = lyn_obj_get(lyn_obj_get(anns, "Permission"), "_args");
+    LynBuf b;
+    lynbuf_init(&b);
+    if (lyn_arr_len(roles)) lynbuf_puts(&b, "role ");
+    else if (lyn_obj_has(anns, "Auth")) lynbuf_puts(&b, "signed in");
+    for (size_t i = 0; i < lyn_arr_len(roles); i++) lynbuf_appendf(&b, "%s%s", i ? " or " : "", lyn_as_str(lyn_arr_get(roles, i), ""));
+    if (lyn_obj_has(anns, "Permission")) lynbuf_appendf(&b, "%spermission %s", lyn_obj_has(anns, "Auth") ? ", " : "", lyn_as_str(lyn_arr_get(perm, 0), ""));
+    if (!lyn_obj_has(anns, "Auth") && !lyn_obj_has(anns, "Permission")) lynbuf_puts(&b, "everybody");
+    return b.data;
+}
+static void set_who(LynVal *o, const char *key, const LynVal *anns) {
+    char *w = who(anns);
+    lyn_obj_set_str(o, key, w);
+    free(w);
+}
+static const LynVal *page_anns(const LynApp *app, const LynVal *route) {
+    return lyn_obj_get(lyn_obj_get(app->components, lyn_obj_get_str(route, "component", "")), "annotations");
+}
+static const LynVal *function_anns(const LynApp *app, size_t i) {
+    return lyn_obj_get(lyn_obj_get(app->functions, lyn_as_str(app->rpc->u.o.entries[i].val, "")), "annotations");
+}
+
 static int list(int argc, char **argv) {
-    LynApp *app = open_app(argc, argv);
+    LynApp *app = open_app(argc, argv, false);
     if (!app) return 1;
     if (flag(argc, argv, "--json")) {
         LynVal *out = lyn_obj();
-        lyn_obj_set(out, "routes", lyn_clone(app->routes));
-        lyn_obj_set(out, "endpoints", lyn_clone(app->endpoints));
+        LynVal *routes = lyn_clone(app->routes), *endpoints = lyn_clone(app->endpoints), *functions = lyn_obj();
+        for (size_t i = 0; i < lyn_arr_len(routes); i++) set_who(lyn_arr_get(routes, i), "access", page_anns(app, lyn_arr_get(routes, i)));
+        for (size_t i = 0; i < lyn_arr_len(endpoints); i++) set_who(lyn_arr_get(endpoints, i), "access", lyn_obj_get(lyn_arr_get(endpoints, i), "annotations"));
+        for (size_t i = 0; app->rpc && i < app->rpc->u.o.len; i++) set_who(functions, app->rpc->u.o.entries[i].key, function_anns(app, i));
+        lyn_obj_set(out, "routes", routes);
+        lyn_obj_set(out, "endpoints", endpoints);
         lyn_obj_set(out, "rpc", lyn_clone(app->rpc));
+        lyn_obj_set(out, "rpcAccess", functions);
         lyn_obj_set(out, "admin", lyn_clone(app->admin_items));
         print_json(out);
     } else {
         printf("Pages (%zu):\n", lyn_arr_len(app->routes));
         for (size_t i = 0; i < lyn_arr_len(app->routes); i++) {
             const LynVal *r = lyn_arr_get(app->routes, i);
-            printf("  %-28s %s\n", lyn_obj_get_str(r, "path", "/"), lyn_obj_get_str(r, "component", ""));
+            char *w = who(page_anns(app, r));
+            printf("  %-28s %-32s %s\n", lyn_obj_get_str(r, "path", "/"), lyn_obj_get_str(r, "component", ""), w);
+            free(w);
         }
         printf("Endpoints (%zu):\n", lyn_arr_len(app->endpoints));
         for (size_t i = 0; i < lyn_arr_len(app->endpoints); i++) {
             const LynVal *e = lyn_arr_get(app->endpoints, i);
-            printf("  %-6s %-21s %s\n", lyn_obj_get_str(e, "method", "GET"), lyn_obj_get_str(e, "path", "/"), lyn_obj_get_str(e, "fn", ""));
+            char *w = who(lyn_obj_get(e, "annotations"));
+            printf("  %-6s %-21s %-32s %s\n", lyn_obj_get_str(e, "method", "GET"), lyn_obj_get_str(e, "path", "/"), lyn_obj_get_str(e, "fn", ""), w);
+            free(w);
         }
         printf("Functions the browser calls (%zu):\n", app->rpc ? app->rpc->u.o.len : 0);
-        for (size_t i = 0; app->rpc && i < app->rpc->u.o.len; i++) printf("  %s\n", app->rpc->u.o.entries[i].key);
+        for (size_t i = 0; app->rpc && i < app->rpc->u.o.len; i++) {
+            char *w = who(function_anns(app, i));
+            printf("  %-61s %s\n", app->rpc->u.o.entries[i].key, w);
+            free(w);
+        }
         printf("Admin views (%zu):\n", lyn_arr_len(app->admin_items));
         for (size_t i = 0; i < lyn_arr_len(app->admin_items); i++) {
             const LynVal *a = lyn_arr_get(app->admin_items, i);
@@ -132,7 +169,7 @@ static int ui_add(int argc, char **argv) {
 }
 
 static int migrate(int argc, char **argv) {
-    LynApp *app = open_app(argc, argv);
+    LynApp *app = open_app(argc, argv, false);
     if (!app) return 1;
     const char *dir = app->paths->migrations;
     if (!app->paths->database[0]) {
@@ -225,7 +262,7 @@ int main(int argc, char **argv) {
         return ok ? 0 : 1;
     }
     if (strcmp(cmd, "queue:stats") == 0 || strcmp(cmd, "schedule:list") == 0) {
-        LynApp *app = open_app(argc, argv);
+        LynApp *app = open_app(argc, argv, true);
         if (!app) return 1;
         if (*cmd == 'q') print_json(lyn_queue_stats(&app->queue));
         else {

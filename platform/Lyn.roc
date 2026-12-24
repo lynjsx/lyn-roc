@@ -196,7 +196,6 @@ Lyn := [].{
         {}
     }
 
-    ## A line in the log of the server.
     ## Where the app is, for an error that is said later: the compiler of Lyn writes it before each statement
     at! : Str => {}
     at! = |place| {
@@ -204,6 +203,7 @@ Lyn := [].{
         {}
     }
 
+    ## A line in the log of the server.
     log! : Str => {}
     log! = |s| {
         _ = Host.call!("log", Val.json_text(s))
