@@ -1,0 +1,70 @@
+# A shift goes to a colleague when the colleague agrees, and a manager too
+
+shift : Str
+shift = "SELECT s.*, d.name AS department FROM shifts s JOIN departments d ON d.id = s.department_id"
+
+# One's own swaps and those one is asked for; a manager sees all
+# @Rpc
+# @Auth
+list! : {} => Val
+list! = |{}| {
+    me = Auth.user!({}).get("id")
+    Lyn.obj([
+        ("swaps", Db.query!("SELECT w.id, w.reason, w.status, s.day, s.starts, s.ends, d.name AS department, a.name AS gives, b.name AS takes, w.to_id = ?1 AS to_me, w.from_id = ?1 OR w.to_id = ?1 AS mine FROM swaps w JOIN shifts s ON s.id = w.shift_id JOIN departments d ON d.id = s.department_id JOIN users a ON a.id = w.from_id JOIN users b ON b.id = w.to_id WHERE w.from_id = ?1 OR w.to_id = ?1 OR ?2 ORDER BY w.status IN ('done', 'refused'), s.day LIMIT 60", [me, Lyn.bool(Auth.is_allowed!("swaps.decide"))])),
+        ("shifts", Db.query!("${shift} WHERE s.user_id = ? AND s.published AND s.day >= date('now') AND s.id NOT IN (SELECT shift_id FROM swaps WHERE status IN ('asked', 'agreed')) ORDER BY s.day, s.starts", [me])),
+        ("colleagues", Db.query!("SELECT id, name FROM users WHERE active AND id <> ?1 AND department_id = (SELECT department_id FROM users WHERE id = ?1) ORDER BY name", [me])),
+    ])
+}
+
+done! : {} => Val
+done! = |{}| {
+    Live.publish!("roster", Lyn.null_val)
+    list!({})
+}
+
+# @Rpc
+# @Auth
+# @RateLimit(20, 60)
+ask! : I64, I64, Str => Val
+ask! = |shift_id, to, reason| {
+    me = Auth.user!({}).get("id")
+    s = Db.one!("${shift} WHERE s.id = ? AND s.user_id = ? AND s.published AND s.day >= date('now')", [Lyn.int(shift_id), me])
+    if s.is_null() { return Lyn.throw!(404, "This isn't a shift of yours that is still to come.") }
+    if Db.one!("SELECT 1 FROM users WHERE id = ? AND id <> ? AND active AND department_id = ?", [Lyn.int(to), me, s.get("department_id")]).is_null() { return Lyn.throw!(422, "Which colleague of this department?") }
+    if reason.count_utf8_bytes() > 300 { return Lyn.throw!(422, "A shorter reason, please.") }
+    why = Roster.against!(s.get("id"), Lyn.int(to), s.get("day").to_str(), s.get("starts").to_str(), s.get("ends").to_str())
+    if why != "" { return Lyn.throw!(422, why) }
+    if Db.exec!("INSERT OR IGNORE INTO swaps (shift_id, from_id, to_id, reason) VALUES (?, ?, ?, ?)", [s.get("id"), me, Lyn.int(to), Lyn.str(reason.trim())]) == 0 { return Lyn.throw!(422, "You have asked already.") }
+    done!({})
+}
+
+# @Rpc
+# @Auth
+answer! : I64, Bool => Val
+answer! = |id, yes| {
+    if Db.exec!("UPDATE swaps SET status = ? WHERE id = ? AND to_id = ? AND status = 'asked'", [Lyn.str(if yes { "agreed" } else { "refused" }), Lyn.int(id), Auth.user!({}).get("id")]) != 1 { return Lyn.throw!(404, "Nobody asks you for this.") }
+    done!({})
+}
+
+# @Rpc
+# @Permission("swaps.decide", label="Decide about swaps", group="Roster")
+decide! : I64, Bool => Val
+decide! = |id, yes| {
+    me = Auth.user!({}).get("id")
+    w = Db.one!("SELECT w.*, s.day, s.starts, s.ends, s.user_id AS has_it FROM swaps w JOIN shifts s ON s.id = w.shift_id WHERE w.id = ? AND w.status = 'agreed'", [Lyn.int(id)])
+    if w.is_null() { return Lyn.throw!(404, "This is decided already, or the colleague hasn't said yes.") }
+    if w.get("from_id") == me or w.get("to_id") == me { return Lyn.throw!(403, "Not your own swap. Ask a colleague.") }
+    if yes {
+        # much can have happened since they agreed
+        why = if w.get("has_it") != w.get("from_id") { "The shift has somebody else by now." } else { Roster.against!(w.get("shift_id"), w.get("to_id"), w.get("day").to_str(), w.get("starts").to_str(), w.get("ends").to_str()) }
+        if why != "" { return Lyn.throw!(422, why) }
+    }
+    changed : Try({}, [Never])
+    changed = Db.transaction!(|{}| {
+        _ = Db.exec!("UPDATE swaps SET status = ?, decided_by = ? WHERE id = ?", [Lyn.str(if yes { "done" } else { "refused" }), me, Lyn.int(id)])
+        if yes { _ = Db.exec!("UPDATE shifts SET user_id = ? WHERE id = ?", [w.get("to_id"), w.get("shift_id")]) }
+        Ok({})
+    })
+    match changed { _ => Roster.note!(if yes { "let swap ${id.to_str()} happen" } else { "refused swap ${id.to_str()}" }) }
+    done!({})
+}

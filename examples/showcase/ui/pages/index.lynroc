@@ -1,0 +1,56 @@
+# @Rpc
+# @Public
+# @RateLimit(30, 60)
+ping_server! : Str => Str
+ping_server! = |message| "Roc received \"${message.trim()}\" on the server"
+
+# @Page("/")
+Index! : Val => Html
+Index! = |_props| {
+    Lyn.page_title!("Lyn Roc Showcase")
+    Lyn.page_stylesheet!("/showcase.css")
+    count = State.use!("count", 3)
+    draft = State.use!("draft", "")
+    items = State.use!("items", ["Write Roc components", "See them in the browser"])
+    message = State.use!("message", "Hello from the browser")
+    reply = State.use!("reply", "The button calls ping_server!() on the server.")
+    add = |by| { $count = count + by }
+
+    <main class="container">
+        <h1>Lyn Showcase</h1>
+        <p class="subtitle">Pages and server functions in Roc; what changes on the page runs in the browser.</p>
+
+        <section class="card">
+            <h2>Counter</h2>
+            <p class="metric">Score: <strong>{count}</strong> (2x: {count * 2})</p>
+            <div class="actions">
+                <button type="button" onClick={|| add(1)}>+1</button>
+                <button type="button" onClick={|| add(-1)}>-1</button>
+                <button type="button" onClick={|| { $count = 3 }}>Reset</button>
+            </div>
+        </section>
+
+        <section class="card">
+            <h2>Todo list</h2>
+            <form class="todo-form" onSubmit={|e| { e.preventDefault(); if trim(draft) != "" { $items = push(items, trim(draft)); $draft = "" } }}>
+                <input type="text" placeholder="Add a task..." value={draft} onInput={|e| { $draft = e.target.value }} />
+                <button type="submit">Add</button>
+            </form>
+            <p class="summary">Total items: {items.len()}</p>
+            <ul class="todo-list">
+                {items.map_with_index(|item, i| <li class="todo-item"><span>{item}</span><button type="button" onClick={|| { $items = remove_at(items, i) }}>Remove</button></li>)}
+            </ul>
+        </section>
+
+        <section class="card">
+            <h2>Server function</h2>
+            <div class="todo-form">
+                <input type="text" value={message} onInput={|e| { $message = e.target.value }} />
+                <button type="button" onClick={|| { $reply = ping_server!(message) }}>Call the server</button>
+            </div>
+            <p class="summary">{reply}</p>
+        </section>
+
+        <footer>Made with Lyn Roc</footer>
+    </main>
+}

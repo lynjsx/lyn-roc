@@ -1,0 +1,56 @@
+me! : {} => Val
+me! = |{}| Auth.user!({}).get("id")
+
+balance! : Val, Str => I64
+balance! = |user, account| Db.scalar!("SELECT COALESCE(SUM(cents), 0) FROM moves WHERE user_id = ? AND account = ?", [user, Lyn.str(account)]).to_i64(0)
+
+move! : Val, Str, I64, Str => {}
+move! = |user, account, cents, note| {
+    _ = Db.insert!("INSERT INTO moves (user_id, account, cents, note, by_id) VALUES (?, ?, ?, ?, ?)", [user, Lyn.str(account), Lyn.int(cents), Lyn.str(note), me!({})])
+    {}
+}
+
+# Out of one account and into another: both, or none
+transfer! : Val, Val, (Str, I64, Str), (Str, I64, Str) => {}
+transfer! = |user, loan, (from, a, why), (to, b, what)| {
+    _ = Db.exec!("INSERT INTO moves (user_id, account, cents, note, by_id, loan_id) VALUES (?1, ?3, ?4, ?5, ?2, ?9), (?1, ?6, ?7, ?8, ?2, ?9)", [user, me!({}), Lyn.str(from), Lyn.int(a), Lyn.str(why), Lyn.str(to), Lyn.int(b), Lyn.str(what), loan])
+    {}
+}
+
+# Out of one's savings, when there is enough
+take! : I64, Str => {}
+take! = |c, note| {
+    me = me!({})
+    if c > balance!(me, "savings") { return Lyn.throw!(422, "There isn't that much in your savings.") }
+    move!(me, "savings", 0 - c, note)
+}
+
+# 12.5 and "12.50" are 1250 cents. More than two decimals, nothing, or too much is no amount
+cents : Val -> Try(I64, [NoAmount])
+cents = |amount| {
+    exact = amount.to_f64(0) * 100
+    if !(exact > 0.5 and exact < 10000000.5) { return Err(NoAmount) }
+    whole = Val.trunc(exact + 0.5, 0)
+    off = exact - whole.to_f64()
+    if off > 0.001 or off < -0.001 { Err(NoAmount) } else { Ok(whole) }
+}
+
+amount! : Val => I64
+amount! = |given| match cents(given) {
+    Ok(c) => c
+    Err(NoAmount) => Lyn.throw!(422, "An amount from 0.01 to 100,000, please.")
+}
+
+# A text that somebody has to write, with at most so many characters
+text! : Str, I64, Str => Str
+text! = |given, most, else_say| {
+    t = given.trim()
+    if t.is_empty() or t.count_utf8_bytes() > most.to_u64_wrap() { Lyn.throw!(422, else_say) } else { t }
+}
+
+# Who did what, for the chair
+note! : Str => {}
+note! = |what| {
+    _ = Db.insert!("INSERT INTO log (by_id, what) VALUES (?, ?)", [me!({}), Lyn.str(what)])
+    {}
+}

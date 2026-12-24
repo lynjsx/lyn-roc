@@ -1,0 +1,100 @@
+# ---- The shop ----
+
+# @Rpc
+# @Permission("coop.member")
+goods! : {} => Val
+goods! = |{}| Db.query!("SELECT * FROM goods ORDER BY kind, name", [])
+
+# One's own orders; those who run the shop see all that wait
+# @Rpc
+# @Permission("coop.member")
+orders! : {} => Val
+orders! = |{}| Db.query!("SELECT o.id, o.qty, o.cents, o.status, o.at, o.loan_id IS NOT NULL AS by_loan, g.name AS goods, u.name, o.user_id = ?1 AS own FROM orders o JOIN goods g ON g.id = o.goods_id JOIN users u ON u.id = o.user_id WHERE o.user_id = ?1 OR (?2 AND o.status = 'ordered') ORDER BY o.status <> 'ordered', o.id DESC LIMIT 60", [Money.me!({}), Lyn.bool(Auth.is_allowed!("shop.run"))])
+
+# Paid from the savings at once. The price is the one of the shop, whatever the page said
+# @Rpc
+# @Permission("coop.member")
+buy! : I64, I64 => Val
+buy! = |id, qty| {
+    if qty < 1 or qty > 20 { return Lyn.throw!(422, "One to twenty, please.") }
+    thing = Db.one!("SELECT * FROM goods WHERE id = ?", [Lyn.int(id)])
+    if thing.is_null() { return Lyn.throw!(404, "There is no such thing.") }
+    c = thing.get("for_members").to_i64(0) * qty
+    done = Db.transaction!(|{}| {
+        if Db.exec!("UPDATE goods SET stock = stock - ?1 WHERE id = ?2 AND stock >= ?1", [Lyn.int(qty), Lyn.int(id)]) != 1 { return Err(TooFew) }
+        Money.take!(c, "Shop: ${qty.to_str()} x ${thing.get("name").to_str()}")
+        _ = Db.exec!("UPDATE users SET points = points + ? WHERE id = ?", [Lyn.int(c // 10000), Money.me!({})])
+        _ = Db.insert!("INSERT INTO orders (user_id, goods_id, qty, cents) VALUES (?, ?, ?, ?)", [Money.me!({}), Lyn.int(id), Lyn.int(qty), Lyn.int(c)])
+        Ok({})
+    })
+    match done {
+        Ok(_) => {}
+        Err(TooFew) => Lyn.throw!(422, "There aren't that many left.")
+    }
+    Live.publish!("shop", Lyn.null_val)
+    orders!({})
+}
+
+# Handed over at the desk, or taken back with the money
+# @Rpc
+# @Permission("shop.run", label="Run the shop", group="Coop")
+finish! : I64, Bool => Val
+finish! = |id, handed_over| {
+    order = Db.one!("SELECT * FROM orders WHERE id = ? AND status = 'ordered'", [Lyn.int(id)])
+    if order.is_null() { return Lyn.throw!(404, "This order is finished.") }
+    if !handed_over and !(order.get("loan_id").is_null()) { return Lyn.throw!(422, "It is paid by a loan: talk to the loan officer.") }
+    if handed_over {
+        _ = Db.exec!("UPDATE orders SET status = 'handed over' WHERE id = ?", [Lyn.int(id)])
+        return orders!({})
+    }
+    if order.get("user_id") == Money.me!({}) { return Lyn.throw!(403, "Not for yourself. Ask a colleague.") }
+    back : Try({}, [Never])
+    back = Db.transaction!(|{}| {
+        c = order.get("cents").to_i64(0)
+        _ = Db.exec!("UPDATE orders SET status = 'cancelled' WHERE id = ?", [Lyn.int(id)])
+        _ = Db.exec!("UPDATE goods SET stock = stock + ? WHERE id = ?", [order.get("qty"), order.get("goods_id")])
+        _ = Db.exec!("UPDATE users SET points = max(0, points - ?) WHERE id = ?", [Lyn.int(c // 10000), order.get("user_id")])
+        Money.move!(order.get("user_id"), "savings", c, "Shop: order ${id.to_str()} cancelled")
+        Ok({})
+    })
+    match back { _ => Live.publish!("shop", Lyn.null_val) }
+    orders!({})
+}
+
+# ---- Raffles ----
+
+# @Rpc
+# @Permission("coop.member")
+raffles! : {} => Val
+raffles! = |{}| Db.query!("SELECT r.id, r.title, r.prize, r.price, r.tickets, (SELECT COUNT(*) FROM tickets WHERE raffle_id = r.id) AS sold, (SELECT group_concat(nr, ', ') FROM tickets WHERE raffle_id = r.id AND user_id = ?) AS mine, (SELECT t.nr || ': ' || u.name FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.id = r.winner_id) AS winner FROM raffles r ORDER BY r.id", [Money.me!({})])
+
+# @Rpc
+# @Permission("coop.member")
+draw_tickets! : I64, I64 => Val
+draw_tickets! = |id, qty| {
+    if qty < 1 or qty > 10 { return Lyn.throw!(422, "One to ten tickets, please.") }
+    raffle = Db.one!("SELECT *, (SELECT COUNT(*) FROM tickets WHERE raffle_id = raffles.id) AS sold FROM raffles WHERE id = ? AND winner_id IS NULL", [Lyn.int(id)])
+    if raffle.is_null() { return Lyn.throw!(404, "This raffle is over.") }
+    sold = raffle.get("sold").to_i64(0)
+    if sold + qty > raffle.get("tickets").to_i64(0) { return Lyn.throw!(422, "There are ${(raffle.get("tickets").to_i64(0) - sold).to_str()} tickets left.") }
+    done : Try({}, [Never])
+    done = Db.transaction!(|{}| {
+        Money.take!(raffle.get("price").to_i64(0) * qty, "Tickets: ${raffle.get("title").to_str()}")
+        for i in 1.I64.to(qty) { _ = Db.insert!("INSERT INTO tickets (raffle_id, nr, user_id) VALUES (?, ?, ?)", [Lyn.int(id), Lyn.int(sold + i), Money.me!({})]) }
+        Ok({})
+    })
+    match done { _ => Live.publish!("raffles", Lyn.null_val) }
+    raffles!({})
+}
+
+# Who draws has no ticket in it. SQLite takes one row by chance
+# @Rpc
+# @Permission("raffles.draw", label="Draw the winner of a raffle", group="Coop")
+draw! : I64 => Val
+draw! = |id| {
+    if !Db.one!("SELECT 1 FROM tickets WHERE raffle_id = ? AND user_id = ?", [Lyn.int(id), Money.me!({})]).is_null() { return Lyn.throw!(403, "You have a ticket yourself. Somebody else has to draw.") }
+    if Db.exec!("UPDATE raffles SET drawn_by = ?2, winner_id = (SELECT id FROM tickets WHERE raffle_id = ?1 ORDER BY random() LIMIT 1) WHERE id = ?1 AND winner_id IS NULL AND EXISTS (SELECT 1 FROM tickets WHERE raffle_id = ?1)", [Lyn.int(id), Money.me!({})]) == 0 { return Lyn.throw!(422, "It is over, or nobody has a ticket.") }
+    Money.note!("Drew the winner of raffle ${id.to_str()}")
+    Live.publish!("raffles", Lyn.null_val)
+    raffles!({})
+}

@@ -1,0 +1,70 @@
+# The sprints of the project with their tasks, and what is in none
+# @Rpc
+# @Auth
+load! : {} => Val
+load! = |{}| {
+    here = [Lyn.int(Board.project_id!({}))]
+    Lyn.obj([
+        ("sprints", Db.query!("SELECT s.*, COALESCE(SUM(t.points), 0) AS points, COALESCE(SUM(CASE WHEN c.is_done THEN t.points END), 0) AS done FROM sprints s LEFT JOIN tasks t ON t.sprint_id = s.id LEFT JOIN columns c ON c.id = t.column_id WHERE s.project_id = ? GROUP BY s.id ORDER BY s.starts", here)),
+        ("tasks", Db.query!("SELECT t.id, t.sprint_id, t.code, t.title, t.priority, t.points, u.name AS who, c.is_done FROM tasks t JOIN columns c ON c.id = t.column_id LEFT JOIN users u ON u.id = t.assignee_id WHERE t.project_id = ? AND (t.sprint_id IS NOT NULL OR NOT c.is_done) ORDER BY c.is_done, t.id", here)),
+    ])
+}
+
+done! : {} => Val
+done! = |{}| {
+    Live.publish!("board", Lyn.null_val)
+    load!({})
+}
+
+# Into a sprint, or with 0 back to what is planned for later
+# @Rpc
+# @Permission("tasks.edit")
+put! : I64, I64 => Val
+put! = |id, sprint_id| {
+    _ = Board.task!(id)
+    sprint = Db.one!("SELECT id FROM sprints WHERE id = ? AND project_id = ? AND status <> 'completed'", [Lyn.int(sprint_id), Lyn.int(Board.project_id!({}))])
+    if sprint_id != 0 and sprint.is_null() { return Lyn.throw!(404, "This sprint is over.") }
+    _ = Db.exec!("UPDATE tasks SET sprint_id = ? WHERE id = ?", [sprint.get("id"), Lyn.int(id)])
+    done!({})
+}
+
+# @Rpc
+# @Permission("sprints.edit", label="Plan, start and end sprints", group="Board")
+create! : Val => Val
+create! = |form| {
+    name = Lyn.get_str(form, "name", "").trim()
+    goal = Lyn.get_str(form, "goal", "").trim()
+    if name.is_empty() or name.count_utf8_bytes() > 60 or goal.count_utf8_bytes() > 200 { return Lyn.throw!(422, "A sprint has a name of at most 60 characters, and a short goal.") }
+    if Db.exec!("INSERT INTO sprints (project_id, name, goal, starts, ends) SELECT ?1, ?2, ?3, date(?4), date(?5) WHERE date(?4) IS NOT NULL AND date(?5) > date(?4)", [Lyn.int(Board.project_id!({})), Lyn.str(name), Lyn.str(goal), Lyn.str(Lyn.get_str(form, "starts", "")), Lyn.str(Lyn.get_str(form, "ends", ""))]) == 0 { return Lyn.throw!(422, "A sprint ends after it starts.") }
+    Board.note!("planned ${name}")
+    done!({})
+}
+
+# When a sprint ends, what isn't done goes into the next planned one, or back
+# @Rpc
+# @Permission("sprints.edit")
+turn! : I64, Str => Val
+turn! = |id, status| {
+    here = Lyn.int(Board.project_id!({}))
+    sprint = Db.one!("SELECT name, status FROM sprints WHERE id = ? AND project_id = ?", [Lyn.int(id), here])
+    if sprint.is_null() { return Lyn.throw!(404, "There is no such sprint.") }
+    match (sprint.get("status").to_str(), status) {
+        ("planned", "active") => {
+            if Db.scalar!("SELECT COUNT(*) FROM sprints WHERE project_id = ? AND status = 'active'", [here]) > 0 { return Lyn.throw!(422, "End the active sprint first.") }
+            _ = Db.exec!("UPDATE sprints SET status = 'active' WHERE id = ?", [Lyn.int(id)])
+            Board.note!("started ${sprint.get("name").to_str()}")
+        }
+        ("active", "completed") => {
+            ended : Try({}, [Never])
+            ended = Db.transaction!(|{}| {
+                _ = Db.exec!("UPDATE sprints SET status = 'completed' WHERE id = ?", [Lyn.int(id)])
+                left = Db.exec!("UPDATE tasks SET sprint_id = (SELECT id FROM sprints WHERE project_id = ?2 AND status = 'planned' ORDER BY starts LIMIT 1) WHERE sprint_id = ?1 AND column_id IN (SELECT id FROM columns WHERE NOT is_done)", [Lyn.int(id), here])
+                Board.note!("ended ${sprint.get("name").to_str()}; ${left.to_str()} tasks go on")
+                Ok({})
+            })
+            match ended { _ => {} }
+        }
+        _ => Lyn.throw!(422, "A sprint is planned, then active, then completed.")
+    }
+    done!({})
+}

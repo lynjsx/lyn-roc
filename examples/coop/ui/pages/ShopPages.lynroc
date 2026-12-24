@@ -1,0 +1,38 @@
+# @Page("/shop")
+# @Permission("coop.member")
+Shop! : Val => Html
+Shop! = |_props| {
+    Lyn.page_title!("Shop")
+    runs = Auth.is_allowed!("shop.run")
+    goods = State.live!("goods", "shop", Shop.goods!({}), "Shop.goods")
+    orders = State.live!("orders", "shop", Shop.orders!({}), "Shop.orders")
+    find = State.use!("find", "")
+    <><Head title="Shop" about="Paid from your savings; one point for each 100" /><div class="content">
+        <label class="field"><span>Find</span><input type="search" value={find} onInput={|e| { $find = e.target.value }} /></label>
+        <div class="grid grid-3">{goods.keep_if(|g| "${g.get("name").to_str()} ${g.get("kind").to_str()}".with_ascii_lowercased().contains(find.to_str().trim().with_ascii_lowercased())).map(|g| <section key={g.get("id")} class="card goods">
+            <div class="card-header"><h2 class="card-title">{g.get("name")}</h2><span class="badge">{g.get("kind")}</span></div>
+            <p class="muted">{g.get("about")}{if g.get("warranty") == 0 { "" } else { ". ${g.get("warranty").to_str()} months of warranty" }}</p>
+            <p><strong>{Lyn.format_money(g.get("for_members").to_i64(0))}</strong> <s class="muted">{Lyn.format_money(g.get("price").to_i64(0))}</s></p>
+            <div class="row-actions">{if g.get("stock") == 0 { <span class="badge badge-danger">Sold out</span> } else { <button type="button" class="btn btn-sm btn-primary" onClick={|| { if confirm("Buy ${g.get("name").to_str()}?") { $orders = Shop.buy!(g.get("id"), 1); $goods = Shop.goods!({}) } }}>Buy one</button> }}<span class="muted">{g.get("stock")} left</span>{if g.get("by_loan").truthy() { <a href="/loans">In instalments</a> } else { "" }}</div>
+        </section>)}</div>
+        <section class="card"><h2 class="card-title">{if runs { "Orders that wait, and your own" } else { "Your orders" }}</h2>
+            {if orders.is_empty() { <p class="empty-state">No orders yet.</p> } else { "" }}
+            <div class="table-wrap"><table><tbody>{orders.map(|o| <tr key={o.get("id")} class="order"><td>{o.get("at")}</td><td>{o.get("name")}</td><td>{o.get("qty")} x {o.get("goods")}</td><td class="num">{Lyn.format_money(o.get("cents").to_i64(0))}</td><td>{if runs and o.get("status") == "ordered" { <div class="row-actions"><button type="button" class="btn btn-sm btn-primary" onClick={|| { $orders = Shop.finish!(o.get("id"), True) }}>Handed over</button>{if o.get("own").truthy() or o.get("by_loan").truthy() { "" } else { <button type="button" class="btn btn-sm" onClick={|| { $orders = Shop.finish!(o.get("id"), False); $goods = Shop.goods!({}) }}>Cancel, money back</button> }}</div> } else { <span class="badge">{o.get("status")}</span> }}</td></tr>)}</tbody></table></div>
+        </section>
+    </div></>
+}
+
+# @Page("/raffles")
+# @Permission("coop.member")
+Raffles! : Val => Html
+Raffles! = |_props| {
+    Lyn.page_title!("Raffles")
+    draws = Auth.is_allowed!("raffles.draw")
+    raffles = State.live!("raffles", "raffles", Shop.raffles!({}), "Shop.raffles")
+    <><Head title="Raffles" about="Who draws the winner has no ticket" /><div class="content"><div class="grid grid-2">{raffles.map(|r| <section key={r.get("id")} class="card raffle">
+        <div class="card-header"><h2 class="card-title">{r.get("title")}</h2><span class="badge">{r.get("sold")} of {r.get("tickets")} sold</span></div>
+        <p>To win: {r.get("prize")}. A ticket is {Lyn.format_money(r.get("price").to_i64(0))}.</p>
+        <p class="muted">{if r.get("mine").is_null() { "You have no ticket." } else { "Your tickets: ${r.get("mine").to_str()}" }}</p>
+        {if r.get("winner").is_null() { <div class="row-actions">{if r.get("sold") == r.get("tickets") { <span class="badge badge-warning">Sold out</span> } else { <button type="button" class="btn btn-sm btn-primary" onClick={|| { $raffles = Shop.draw_tickets!(r.get("id"), 1) }}>Take a ticket</button> }}{if draws { <button type="button" class="btn btn-sm" onClick={|| { if confirm("Draw the winner now?") { $raffles = Shop.draw!(r.get("id")) } }}>Draw the winner</button> } else { "" }}</div> } else { <p class="alert alert-success winner">Ticket {r.get("winner")}</p> }}
+    </section>)}</div></div></>
+}

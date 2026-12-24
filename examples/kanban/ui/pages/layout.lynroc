@@ -1,0 +1,60 @@
+# @Layout
+Layout! : Val => Html
+Layout! = |props| {
+    Lyn.page_stylesheet!("/style.css")
+    user = Auth.user!({})
+    path = Http.req!({}).get("path").to_str()
+    here = Board.project_id!({})
+    nav = |to| if path == to { "nav-item active" } else { "nav-item" }
+    if user.is_null() { return <div class="app-shell auth-shell"><main class="main-area auth-main">{props.get("children")}</main></div> }
+
+    <div class="app-shell">
+        <aside class="sidebar">
+            <div class="brand"><span class="brand-mark">SF</span><div><div class="brand-name">SprintFlow</div><div class="brand-sub">An example of Lyn Roc</div></div></div>
+            <nav class="nav-list">
+                <a href="/" class={nav("/")}>Board</a>
+                <a href="/sprints" class={nav("/sprints")}>Sprints</a>
+                <a href="/team" class={nav("/team")}>Team</a>
+                {if Auth.is_allowed!("reports.see") { <a href="/insights" class={nav("/insights")}>Insights</a> } else { "" }}
+            </nav>
+            <div class="nav-section">Projects</div>
+            <div class="proj-list">
+                {Db.query!("SELECT id, code, name, color FROM projects ORDER BY id", []).map(|p|
+                    <a href={"/?project=${p.get("code").to_str()}"} class={if p.get("id") == Val.from(here) { "proj-item active" } else { "proj-item" }}>
+                        <span class="dot" style={"background: ${p.get("color").to_str()}"}></span><span class="proj-name">{p.get("name")}</span>
+                    </a>)}
+            </div>
+            <div class="sidebar-spacer"></div>
+            <div class="persona-box">
+                <div class="persona-row"><Avatar name={user.get("name")} color={user.get("color")} /><div class="persona-meta"><div class="persona-name">{user.get("name")}</div><div class="persona-role">{user.get("role")}</div></div></div>
+                <SignOut />
+            </div>
+        </aside>
+        <main class="main-area">{props.get("children")}</main>
+    </div>
+}
+
+SignOut! : Val => Html
+SignOut! = |_props| <button type="button" class="btn btn-sm btn-ghost" onClick={|| { Accounts.sign_out!({}); navigate("/login", { reload: True }) }}>Sign out</button>
+
+# @NotFound
+NotFound! : Val => Html
+NotFound! = |_props| <div class="page"><h1>There is no such page</h1><p><a href="/">To the board</a></p></div>
+
+# @Page("/login")
+Login! : Val => Html
+Login! = |_props| {
+    Lyn.page_title!("Sign in")
+    if !Auth.user!({}).is_null() { Http.redirect!("/") }
+    email = State.use!("email", "maya@kanban.example")
+    password = State.use!("password", "")
+    <div class="login-card">
+        <h1>SprintFlow</h1>
+        <form class="stack" onSubmit={|e| { e.preventDefault(); _ = Accounts.sign_in!(email, password); navigate("/", { reload: True }) }}>
+            <label class="field"><span>Email</span><input type="email" value={email} onInput={|e| { $email = e.target.value }} required /></label>
+            <label class="field"><span>Password</span><input type="password" value={password} onInput={|e| { $password = e.target.value }} required /></label>
+            <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+        </form>
+        <p class="small muted">Maya is the admin, Jordan leads, Lucas is a member, Rafael only watches: {"<first name>@kanban.example"}. The password is DEMO_PASSWORD of .env, or it stands in the log of the server.</p>
+    </div>
+}

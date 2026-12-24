@@ -1,0 +1,130 @@
+# What the week costs: what is over somebody's limit is paid one and a half times
+# @Rpc
+# @Permission("wages.see", label="See wages", group="Roster")
+week! : {} => Val
+week! = |{}| {
+    first = [Lyn.str(Roster.first!({}))]
+    Lyn.obj([
+        ("first", Lyn.str(Roster.first!({}))),
+        ("departments", Db.query!("SELECT d.id, d.name, d.color, d.budget, COALESCE(SUM(${Roster.pay}), 0) AS cost, COALESCE(SUM(w.m), 0) / 60.0 AS hours FROM departments d LEFT JOIN (${Roster.worked}) w ON w.department_id = d.id GROUP BY d.id ORDER BY d.id", first)),
+        ("over", Db.query!("SELECT w.id, w.name, w.m / 60.0 AS hours, w.most / 60 AS most FROM (${Roster.worked}) w WHERE w.m > w.most ORDER BY w.m - w.most DESC", first)),
+        ("free", Db.scalar!("SELECT COUNT(*) FROM shifts s WHERE s.user_id IS NULL AND ${Roster.in_week}", first)),
+        ("log", Db.query!("SELECT l.id, l.what, l.at, u.name FROM log l LEFT JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 20", [])),
+    ])
+}
+
+# @Rpc
+# @Permission("wages.edit", label="Set the budgets", group="Roster")
+budget! : I64, F64 => Val
+budget! = |id, amount| {
+    if !(amount >= 0 and amount <= 1000000) { return Lyn.throw!(422, "An amount from 0 to 1,000,000, please.") }
+    if Db.exec!("UPDATE departments SET budget = ? WHERE id = ?", [Lyn.int(Val.trunc(amount * 100 + 0.5, 0)), Lyn.int(id)]) == 0 { return Lyn.throw!(404, "There is no such department.") }
+    Roster.note!("set the budget of department ${id.to_str()}")
+    week!({})
+}
+
+# ---- Work for later ----
+
+# Only one's own jobs
+# @Rpc
+# @Auth
+jobs! : {} => Val
+jobs! = |{}| {
+    if Db.scalar!("SELECT COUNT(*) FROM sqlite_master WHERE name = 'lyn_jobs'", []) == 0 { return Lyn.arr([]) }
+    Lyn.arr(Db.query!("SELECT id, type, status, progress, progress_msg AS message, result FROM lyn_jobs WHERE owner_id = ? ORDER BY id DESC LIMIT 8", [Lyn.str(Auth.user!({}).get("id").to_str())]).map(|j| j.set("result", Lyn.parse_json(j.get("result").to_str()))))
+}
+
+start! : Str => Val
+start! = |job| {
+    me = Auth.user!({}).get("id")
+    _ = Queue.push_for!(job, Lyn.obj([("first", Lyn.str(Roster.first!({}))), ("user", me)]), me)
+    jobs!({})
+}
+
+step! : Val, I64, Str => {}
+step! = |payload, percent, message| {
+    Queue.progress!(percent, message)
+    Live.publish!("user:${payload.get("user").to_str()}", Lyn.null_val)
+}
+
+# @Rpc
+# @Permission("roster.edit")
+# @RateLimit(10, 60)
+fill! : {} => Val
+fill! = |{}| start!("fill")
+
+# Each free shift goes to whoever of the department has worked least and has time for it. Doing it twice changes nothing more
+# @Job("fill")
+fill_job! : Val => Val
+fill_job! = |payload| {
+    first = payload.get("first")
+    free = Db.query!("SELECT s.id, s.department_id, s.day, s.starts, s.ends, ${Roster.minutes} AS m FROM shifts s WHERE s.user_id IS NULL AND s.day >= date('now') AND ${Roster.in_week} ORDER BY s.day, s.starts", [first])
+    var $filled = 0.I64
+    for s in Lyn.items(free) {
+        people = Db.query!("SELECT w.id FROM (${Roster.worked}) w JOIN users u ON u.id = w.id WHERE u.active AND w.department_id = ?2 AND w.m + ?3 <= w.most ORDER BY w.m * 1.0 / w.most, w.id", [first, s.get("department_id"), s.get("m")])
+        var $done = False
+        for p in Lyn.items(people) {
+            if !$done and Roster.against!(s.get("id"), p.get("id"), s.get("day").to_str(), s.get("starts").to_str(), s.get("ends").to_str()) == "" {
+                $done = Db.exec!("UPDATE shifts SET user_id = ? WHERE id = ? AND user_id IS NULL", [p.get("id"), s.get("id")]) == 1
+            }
+        }
+        if $done { $filled = $filled + 1 }
+    }
+    Live.publish!("roster", Lyn.null_val)
+    step!(payload, 100, "done")
+    Lyn.obj([("text", Lyn.str("${$filled.to_str()} of ${Lyn.len(free).to_str()} free shifts have somebody"))])
+}
+
+# @Rpc
+# @Permission("wages.export", label="Export the wages", group="Roster")
+# @RateLimit(10, 60)
+export! : {} => Val
+export! = |{}| start!("wages")
+
+# Texts that a spreadsheet would take for a formula get a ' in front
+cell : Val -> Str
+cell = |v| {
+    t = v.to_str()
+    safe = if ["=", "+", "-", "@"].any(|c| t.starts_with(c)) { "'${t}" } else { t }
+    "\"${Str.join_with(safe.split_on("\""), "\"\"")}\""
+}
+
+# @Job("wages")
+wages_job! : Val => Val
+wages_job! = |payload| {
+    rows = Db.query!("SELECT w.name, d.name AS department, w.m / 60.0 AS hours, MAX(0, w.m - w.most) / 60.0 AS over, w.wage / 100.0 AS wage, ${Roster.pay} / 100.0 AS pay FROM (${Roster.worked}) w JOIN departments d ON d.id = w.department_id WHERE w.m > 0 ORDER BY w.name", [payload.get("first")])
+    names = ["name", "department", "hours", "over", "wage", "pay"]
+    path = "wages/${LynCrypto.random_hex!(16)}.csv"
+    _ = Storage.put!(path, Str.join_with([Str.join_with(names, ",")].concat(Lyn.items(rows).map(|r| Str.join_with(names.map(|n| cell(r.get(n))), ","))), "\r\n"))
+    step!(payload, 100, "written")
+    Lyn.obj([("text", Lyn.str("The week of ${payload.get("first").to_str()}, ${Lyn.len(rows).to_str()} people")), ("file", Lyn.str(path))])
+}
+
+# Only who asked for it gets the file
+# @Route("GET", "/wages/{id}")
+# @Permission("wages.export")
+exported! : {} => Val
+exported! = |{}| {
+    job = Db.one!("SELECT result FROM lyn_jobs WHERE id = ? AND type = 'wages' AND status = 'completed' AND owner_id = ?", [Lyn.int(Lyn.str(Http.param!("id")).to_i64(0)), Lyn.str(Auth.user!({}).get("id").to_str())])
+    text = Storage.get!(Lyn.get_str(Lyn.parse_json(job.get("result").to_str()), "file", "none"))
+    if text.is_null() { return Lyn.throw!(404, "This export isn't there.") }
+    Http.set_header!("Content-Disposition", "attachment; filename=\"wages.csv\"")
+    Http.respond!(200, "text/csv; charset=utf-8", text.to_str())
+}
+
+# ---- For the Admin Console ----
+
+# @Admin(title="This week", type="stats", group="Roster", order=1)
+# @Permission("admin.access")
+glance! : {} => Val
+glance! = |{}| Db.one!("SELECT COUNT(*) AS shifts, COALESCE(SUM(s.user_id IS NULL), 0) AS free, COALESCE(SUM(NOT s.published), 0) AS drafts, (SELECT COUNT(*) FROM leave WHERE status = 'asked') AS leave_to_decide FROM shifts s WHERE ${Roster.in_week}", [Lyn.str(Roster.first!({}))])
+
+# @Admin(title="People and wages", type="table", group="Roster", order=2)
+# @Permission("wages.see")
+people! : {} => Val
+people! = |{}| Db.query!("SELECT u.name, u.title, d.name AS department, u.wage_cents / 100.0 AS wage, u.max_hours FROM users u JOIN departments d ON d.id = u.department_id ORDER BY u.name", [])
+
+# @Admin(title="What was changed", type="log", group="Roster", order=3)
+# @Permission("admin.access")
+changes! : {} => Val
+changes! = |{}| Db.query!("SELECT l.at, u.name, l.what FROM log l LEFT JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 200", [])

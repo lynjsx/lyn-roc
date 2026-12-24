@@ -1,0 +1,76 @@
+# @Page("/")
+# @Auth
+Index! : Val => Html
+Index! = |_props| {
+    Lyn.page_title!("My accounts")
+    if Auth.is_allowed!("coop.member") { <MyAccounts /> } else { <><Head title="Welcome" about="" /><div class="content"><div class="card"><h2 class="card-title">Your request is with the chair</h2><p class="muted">As soon as you are a member, your accounts are here.</p></div></div></> }
+}
+
+MyAccounts! : Val => Html
+MyAccounts! = |_props| {
+    mine = State.use!("mine", Coop.mine!({}))
+    amount = State.use!("amount", "")
+    money = |name| Lyn.format_money(mine.get(name).to_i64(0))
+    pay = |to| {
+        $mine = Coop.pay!(to, amount)
+        $amount = ""
+    }
+    <><Head title="My accounts" about="What you have, and what you owe" /><div class="content">
+        <div class="grid grid-4">
+            <div class="stat-card"><div class="stat-label">Savings</div><div class="stat-value">{money("savings")}</div></div>
+            <div class="stat-card"><div class="stat-label">Shares</div><div class="stat-value">{money("shares")}</div></div>
+            <div class="stat-card"><div class="stat-label">Fixed savings</div><div class="stat-value">{money("term")}</div></div>
+            <div class="stat-card"><div class="stat-label">Loans</div><div class="stat-value">{money("loan")}</div></div>
+        </div>
+        <section class="card"><div class="card-header"><h2 class="card-title">From one account to another</h2><span class="badge badge-info">{mine.get("points")} points</span></div>
+            <form id="pay" onSubmit={|e| { e.preventDefault(); pay("shares") }}>
+                <label class="field"><span>Amount</span><input type="number" min="0.01" step="0.01" value={amount} onInput={|e| { $amount = e.target.value }} required /></label>
+                <div class="row-actions"><button type="submit" class="btn btn-primary">Buy shares</button><button type="button" class="btn" onClick={|| pay("term")}>Into fixed savings</button><button type="button" class="btn" disabled={mine.get("term") == 0} onClick={|| pay("savings")}>Back to savings</button></div>
+            </form>
+            <p class="muted">Cash comes in and goes out at the desk only. A loan is paid back at <a href="/loans">Loans</a>.</p>
+        </section>
+        <section class="card"><div class="card-header"><h2 class="card-title">The last movements</h2><a href="/statement">All of them</a></div><div class="table-wrap"><table>
+            <thead><tr><th>When</th><th>Account</th><th>What</th><th>By</th><th class="num">Amount</th></tr></thead>
+            <tbody>{mine.get("moves").map(|m| <tr key={m.get("id")}><td>{m.get("at")}</td><td>{m.get("account")}</td><td>{m.get("note")}</td><td>{m.get("by")}</td><td class="num">{Lyn.format_money(m.get("cents").to_i64(0))}</td></tr>)}</tbody>
+        </table></div></section>
+    </div></>
+}
+
+# @Page("/statement")
+# @Permission("coop.member")
+Statement! : Val => Html
+Statement! = |_props| {
+    Lyn.page_title!("Statement")
+    account = State.use!("account", "")
+    rows = State.use!("rows", Coop.statement!("", 0))
+    more = State.use!("more", True)
+    <><Head title="Statement" about="Everything that moved on your accounts" /><div class="content"><section class="card">
+        <div class="card-header"><label class="field"><span>Account</span><select value={account} onChange={|e| { $account = e.target.value; $rows = Coop.statement!(e.target.value, 0); $more = True }}><option value="">All</option><option value="savings">Savings</option><option value="shares">Shares</option><option value="term">Fixed savings</option><option value="loan">Loans</option></select></label><a class="btn btn-sm" href="/statement.csv" download>For a spreadsheet</a></div>
+        <div class="table-wrap"><table><thead><tr><th>When</th><th>Account</th><th>What</th><th>By</th><th class="num">Amount</th></tr></thead>
+            <tbody>{rows.map(|m| <tr key={m.get("id")}><td>{m.get("at")}</td><td>{m.get("account")}</td><td>{m.get("note")}</td><td>{m.get("by")}</td><td class="num">{Lyn.format_money(m.get("cents").to_i64(0))}</td></tr>)}</tbody></table></div>
+        {if rows.len() >= 100 and more.truthy() { <button type="button" class="btn btn-sm" onClick={|| {
+            older = Coop.statement!(account, rows.last().get("id"))
+            $more = older.len() == 100
+            $rows = rows.concat(older)
+        }}>Older ones</button> } else { "" }}
+    </section></div></>
+}
+
+# @Page("/votes")
+# @Permission("coop.member")
+Votes! : Val => Html
+Votes! = |_props| {
+    Lyn.page_title!("Votes")
+    lead = Auth.is_allowed!("votes.lead")
+    questions = State.use!("questions", Coop.questions!({}))
+    <><Head title="Votes" about="One vote for each member; you may change yours until it is over" /><div class="content">
+        {questions.map(|q| <section key={q.get("id")} class="card question">
+            <div class="card-header"><h2 class="card-title">{q.get("title")}</h2><span class="badge">{if q.get("open").truthy() { "open" } else { "over" }}</span></div>
+            <p>{q.get("yes")} yes, {q.get("no")} no{if q.get("mine").is_null() { "" } else if q.get("mine").truthy() { ". You said yes." } else { ". You said no." }}</p>
+            {if q.get("open").truthy() { <div class="row-actions">
+                <button type="button" class="btn btn-sm btn-primary" onClick={|| { $questions = Coop.vote!(q.get("id"), True) }}>Yes</button><button type="button" class="btn btn-sm" onClick={|| { $questions = Coop.vote!(q.get("id"), False) }}>No</button>
+                {if lead { <button type="button" class="btn btn-sm btn-danger" onClick={|| { $questions = Coop.close!(q.get("id")) }}>Close the vote</button> } else { "" }}
+            </div> } else { "" }}
+        </section>)}
+    </div></>
+}

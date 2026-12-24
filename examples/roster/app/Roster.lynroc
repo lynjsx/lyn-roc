@@ -1,0 +1,203 @@
+# The week that the visitor looks at begins with this Monday; it stays in the session
+first! : {} => Str
+first! = |{}| {
+    kept = Auth.session_get!("week")
+    if kept.is_null() { Db.scalar!("SELECT date('now', 'weekday 0', '-6 days')", []).to_str() } else { kept.to_str() }
+}
+
+# Minutes of work, also over midnight
+minutes : Str
+minutes = "(((strftime('%s', '2000-01-01 ' || s.ends) - strftime('%s', '2000-01-01 ' || s.starts)) / 60 + 1440) % 1440 - s.rest)"
+
+in_week : Str
+in_week = "s.day >= ?1 AND s.day < date(?1, '+7 days')"
+
+# One row for each person: minutes of the week, how many are paid as they are, and the wage. What is over the limit is paid one and a half times
+worked : Str
+worked = "SELECT u.id, u.name, u.department_id, u.wage_cents AS wage, u.max_hours * 60 AS most, COALESCE(SUM(${minutes}), 0) AS m FROM users u LEFT JOIN shifts s ON s.user_id = u.id AND ${in_week} GROUP BY u.id"
+
+pay : Str
+pay = "(w.m * w.wage + MAX(0, w.m - w.most) * w.wage / 2) / 60"
+
+# Who did what, for the managers
+note! : Str => {}
+note! = |what| {
+    _ = Db.insert!("INSERT INTO log (user_id, what) VALUES (?, ?)", [Auth.user!({}).get("id"), Lyn.str(what)])
+    {}
+}
+
+# What a manager sees, and what the others see: no drafts, no wages
+# @Rpc
+# @Auth
+week! : {} => Val
+week! = |{}| {
+    first = Lyn.str(first!({}))
+    edit = Lyn.bool(Auth.is_allowed!("roster.edit"))
+    cost = if Auth.is_allowed!("wages.see") { Db.scalar!("SELECT COALESCE(SUM(${pay}), 0) FROM (${worked}) w", [first]) } else { Lyn.null_val }
+    Lyn.obj([
+        ("days", Db.query!("SELECT date(?1, '+' || value || ' days') AS day, substr('MonTueWedThuFriSatSun', value * 3 + 1, 3) AS name FROM json_each('[0,1,2,3,4,5,6]')", [first])),
+        ("people", Db.query!("SELECT u.id, u.name, u.title, u.department_id, u.max_hours, d.color, (SELECT COALESCE(SUM(${minutes}), 0) / 60.0 FROM shifts s WHERE s.user_id = u.id AND ${in_week} AND (s.published OR ?2)) AS hours FROM users u JOIN departments d ON d.id = u.department_id WHERE u.active ORDER BY d.id, u.name", [first, edit])),
+        ("shifts", Db.query!("SELECT s.id, COALESCE(s.user_id, 0) AS user_id, s.department_id, s.day, s.starts, s.ends, s.rest, s.published, s.notes, d.name AS department, d.color FROM shifts s JOIN departments d ON d.id = s.department_id WHERE ${in_week} AND (s.published OR ?2) ORDER BY s.starts", [first, edit])),
+        ("leave", Db.query!("SELECT user_id, first, last FROM leave WHERE status = 'granted' AND last >= ?1 AND first < date(?1, '+7 days')", [first])),
+        # who is missing: fewer people than the department needs that day
+        ("gaps", Db.query!("SELECT d.id, d.name, d.people, dd.value AS n, (SELECT COUNT(DISTINCT s.user_id) FROM shifts s WHERE s.department_id = d.id AND s.day = date(?1, '+' || dd.value || ' days') AND (s.published OR ?2)) AS there FROM departments d, json_each('[0,1,2,3,4,5,6]') dd ORDER BY d.id, dd.value", [first, edit])),
+        ("cost", cost),
+    ])
+}
+
+# @Rpc
+# @Auth
+turn! : I64 => Val
+turn! = |weeks| {
+    if weeks < -60 or weeks > 60 { return Lyn.throw!(422, "That's too far.") }
+    Auth.session_set!("week", if weeks == 0 { Lyn.null_val } else { Lyn.str(Lyn.add_days!(first!({}), weeks * 7)) })
+    week!({})
+}
+
+changed! : {} => Val
+changed! = |{}| {
+    Live.publish!("roster", Lyn.null_val)
+    week!({})
+}
+
+# Why this person can't work then; "" when nothing is against it
+against! : Val, Val, Str, Str, Str => Str
+against! = |id, user, day, starts, ends| {
+    if user.is_null() { return "" }
+    if !Db.one!("SELECT 1 FROM leave WHERE user_id = ? AND status = 'granted' AND ? BETWEEN first AND last", [user, Lyn.str(day)]).is_null() { return "This person is on leave that day." }
+    if Db.one!("SELECT 1 FROM users WHERE id = ? AND active", [user]).is_null() { return "This person doesn't work here any more." }
+    until = "CASE WHEN ends <= starts THEN '24:00' ELSE ends END"
+    mine = if Lyn.str(ends) <= Lyn.str(starts) { "24:00" } else { ends }
+    if !Db.one!("SELECT 1 FROM shifts WHERE user_id = ? AND day = ? AND id <> ? AND starts < ? AND ${until} > ?", [user, Lyn.str(day), id, Lyn.str(mine), Lyn.str(starts)]).is_null() { return "This person has a shift at that time." }
+    ""
+}
+
+# While one writes: what stands against it, or that it is a lot
+# @Rpc
+# @Permission("roster.edit")
+check! : Val => Str
+check! = |form| {
+    user = form.get("user_id")
+    if user.to_i64(0) == 0 { return "" }
+    why = against!(Lyn.int(Lyn.get_int(form, "id", 0)), user, Lyn.get_str(form, "day", ""), Lyn.get_str(form, "starts", ""), Lyn.get_str(form, "ends", ""))
+    if why != "" { return why }
+    sum = Db.one!("SELECT ROUND((COALESCE((SELECT SUM(${minutes}) FROM shifts s WHERE s.user_id = ?2 AND s.id <> ?3 AND ${in_week}), 0) + (SELECT ${minutes} FROM (SELECT ?4 AS starts, ?5 AS ends, ?6 AS rest) s)) / 60.0, 1) AS hours, max_hours FROM users WHERE id = ?2", [Lyn.str(first!({})), user, Lyn.int(Lyn.get_int(form, "id", 0)), form.get("starts"), form.get("ends"), form.get("rest")])
+    if sum.get("hours") > sum.get("max_hours") { "That makes ${sum.get("hours").to_str()} of ${sum.get("max_hours").to_str()} hours." } else { "" }
+}
+
+# @Rpc
+# @Permission("roster.edit", label="Write the roster", group="Roster")
+save! : Val => Val
+save! = |form| {
+    day = Lyn.get_str(form, "day", "")
+    starts = Lyn.get_str(form, "starts", "")
+    ends = Lyn.get_str(form, "ends", "")
+    rest = Lyn.get_int(form, "rest", 0)
+    id = Lyn.int(Lyn.get_int(form, "id", 0))
+    good = Db.scalar!("SELECT date(?1) = ?1 AND strftime('%H:%M', ?2) = ?2 AND strftime('%H:%M', ?3) = ?3", [Lyn.str(day), Lyn.str(starts), Lyn.str(ends)])
+    if !good.truthy() or starts == ends { return Lyn.throw!(422, "This needs a day and two times.") }
+    if rest < 0 or rest > 180 { return Lyn.throw!(422, "0 to 180 minutes of rest, please.") }
+    department = Db.scalar!("SELECT id FROM departments WHERE id = ?", [form.get("department_id")])
+    if department.is_null() { return Lyn.throw!(422, "Which department?") }
+    user = Db.scalar!("SELECT id FROM users WHERE id = ?", [form.get("user_id")])
+    why = against!(id, user, day, starts, ends)
+    if why != "" { return Lyn.throw!(422, why) }
+    values = [user, department, Lyn.str(day), Lyn.str(starts), Lyn.str(ends), Lyn.int(rest), Lyn.bool(form.get("published").truthy()), Lyn.str(Lyn.get_str(form, "notes", "").trim())]
+    if id == 0 {
+        _ = Db.insert!("INSERT INTO shifts (user_id, department_id, day, starts, ends, rest, published, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", values)
+        {}
+    } else {
+        _ = Db.exec!("UPDATE shifts SET user_id = ?, department_id = ?, day = ?, starts = ?, ends = ?, rest = ?, published = ?, notes = ? WHERE id = ?", values.append(id))
+        # who else asked for this shift asked for another one
+        _ = Db.exec!("UPDATE swaps SET status = 'refused' WHERE shift_id = ? AND status IN ('asked', 'agreed')", [id])
+        {}
+    }
+    note!(if id == 0 { "wrote a shift on ${day}" } else { "changed a shift on ${day}" })
+    changed!({})
+}
+
+# @Rpc
+# @Permission("roster.edit")
+remove! : I64 => Val
+remove! = |id| {
+    _ = Db.exec!("DELETE FROM swaps WHERE shift_id = ?", [Lyn.int(id)])
+    if Db.exec!("DELETE FROM shifts WHERE id = ?", [Lyn.int(id)]) == 1 { note!("deleted shift ${id.to_str()}") }
+    changed!({})
+}
+
+# @Rpc
+# @Permission("roster.edit")
+publish! : {} => Val
+publish! = |{}| {
+    n = Db.exec!("UPDATE shifts AS s SET published = 1 WHERE NOT s.published AND ${in_week}", [Lyn.str(first!({}))])
+    note!("published ${n.to_str()} shifts of the week of ${first!({})}")
+    changed!({})
+}
+
+# The week before as drafts. Who has something at that time, is on leave or has gone leaves the shift free
+# @Rpc
+# @Permission("roster.edit")
+copy! : {} => Val
+copy! = |{}| {
+    first = Lyn.str(first!({}))
+    if Db.scalar!("SELECT COUNT(*) FROM shifts s WHERE ${in_week}", [first]) > 0 { return Lyn.throw!(422, "There are shifts in this week already.") }
+    n = Db.exec!("INSERT INTO shifts (user_id, department_id, day, starts, ends, rest, published) SELECT (SELECT u.id FROM users u WHERE u.id = s.user_id AND u.active AND NOT EXISTS (SELECT 1 FROM leave l WHERE l.user_id = u.id AND l.status = 'granted' AND date(s.day, '+7 days') BETWEEN l.first AND l.last)), s.department_id, date(s.day, '+7 days'), s.starts, s.ends, s.rest, 0 FROM shifts s WHERE s.day >= date(?1, '-7 days') AND s.day < ?1", [first])
+    if n == 0 { return Lyn.throw!(422, "The week before is empty.") }
+    note!("copied ${n.to_str()} shifts to the week of ${first.to_str()}")
+    changed!({})
+}
+
+# @Route("GET", "/week.csv")
+# @Permission("roster.edit")
+csv! : {} => Val
+csv! = |{}| Http.csv!("week.csv", Db.query!("SELECT s.day, s.starts, s.ends, s.rest, d.name AS department, u.name, s.published, s.notes FROM shifts s JOIN departments d ON d.id = s.department_id LEFT JOIN users u ON u.id = s.user_id WHERE ${in_week} ORDER BY s.day, s.starts", [Lyn.str(first!({}))]))
+
+# A free shift of one's own department, taken by oneself only
+# @Rpc
+# @Auth
+claim! : I64 => Val
+claim! = |id| {
+    me = Auth.user!({})
+    s = Db.one!("SELECT * FROM shifts WHERE id = ? AND user_id IS NULL AND published = 1", [Lyn.int(id)])
+    if s.is_null() { return Lyn.throw!(404, "Somebody else was faster.") }
+    if s.get("department_id") != me.get("department_id") { return Lyn.throw!(403, "This shift is in another department.") }
+    why = against!(Lyn.int(0), me.get("id"), s.get("day").to_str(), s.get("starts").to_str(), s.get("ends").to_str())
+    if why != "" { return Lyn.throw!(422, why.replace_each("This person has", "You have").replace_each("This person is", "You are")) }
+    if Db.exec!("UPDATE shifts SET user_id = ? WHERE id = ? AND user_id IS NULL", [me.get("id"), Lyn.int(id)]) != 1 { return Lyn.throw!(404, "Somebody else was faster.") }
+    changed!({})
+}
+
+# One's own requests; those of all for who decides about them
+# @Rpc
+# @Auth
+requests! : {} => Val
+requests! = |{}| Db.query!("SELECT l.id, l.first, l.last, l.kind, l.reason, l.status, u.name, l.user_id = ?1 AS own, d.name AS decided_by FROM leave l JOIN users u ON u.id = l.user_id LEFT JOIN users d ON d.id = l.decided_by WHERE l.user_id = ?1 OR ?2 ORDER BY l.status = 'asked' DESC, l.first DESC", [Auth.user!({}).get("id"), Lyn.bool(Auth.is_allowed!("leave.decide"))])
+
+# @Rpc
+# @Auth
+# @RateLimit(10, 60)
+ask! : Str, Str, Str, Str => Val
+ask! = |first, last, kind, reason| {
+    if !["holiday", "sick", "other"].contains(kind) { return Lyn.throw!(422, "What kind of leave?") }
+    if !Db.scalar!("SELECT date(?1) = ?1 AND date(?2) = ?2 AND ?1 <= ?2 AND ?1 >= date('now')", [Lyn.str(first), Lyn.str(last)]).truthy() { return Lyn.throw!(422, "From which day to which, from today on?") }
+    if reason.count_utf8_bytes() > 500 { return Lyn.throw!(422, "A shorter reason, please.") }
+    _ = Db.insert!("INSERT INTO leave (user_id, first, last, kind, reason) VALUES (?, ?, ?, ?, ?)", [Auth.user!({}).get("id"), Lyn.str(first), Lyn.str(last), Lyn.str(kind), Lyn.str(reason.trim())])
+    requests!({})
+}
+
+# @Rpc
+# @Permission("leave.decide", label="Decide about leave", group="Roster")
+decide! : I64, Bool => Val
+decide! = |id, yes| {
+    me = Auth.user!({}).get("id")
+    if !Db.one!("SELECT 1 FROM leave WHERE id = ? AND user_id = ?", [Lyn.int(id), me]).is_null() { return Lyn.throw!(403, "Not your own leave. Ask a colleague.") }
+    if Db.exec!("UPDATE leave SET status = ?, decided_by = ? WHERE id = ? AND status = 'asked'", [Lyn.str(if yes { "granted" } else { "refused" }), me, Lyn.int(id)]) != 1 { return Lyn.throw!(404, "This is decided already.") }
+    if yes {
+        # shifts in that time are free again
+        _ = Db.exec!("UPDATE shifts SET user_id = NULL WHERE user_id = (SELECT user_id FROM leave WHERE id = ?1) AND day BETWEEN (SELECT first FROM leave WHERE id = ?1) AND (SELECT last FROM leave WHERE id = ?1)", [Lyn.int(id)])
+        {}
+    }
+    note!(if yes { "granted leave ${id.to_str()}" } else { "refused leave ${id.to_str()}" })
+    Live.publish!("roster", Lyn.null_val)
+    requests!({})
+}

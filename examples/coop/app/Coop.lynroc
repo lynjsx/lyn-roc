@@ -1,0 +1,118 @@
+# One's own accounts, and nobody else's
+# @Rpc
+# @Permission("coop.member", label="Have accounts", group="Coop")
+mine! : {} => Val
+mine! = |{}| {
+    me = Money.me!({})
+    Lyn.obj([
+        ("savings", Lyn.int(Money.balance!(me, "savings"))),
+        ("shares", Lyn.int(Money.balance!(me, "shares"))),
+        ("term", Lyn.int(Money.balance!(me, "term"))),
+        ("loan", Lyn.int(Money.balance!(me, "loan"))),
+        ("points", me_points!({})),
+        ("moves", Db.query!("SELECT m.id, m.account, m.cents, m.note, m.at, u.name AS by FROM moves m JOIN users u ON u.id = m.by_id WHERE m.user_id = ? ORDER BY m.id DESC LIMIT 8", [me])),
+    ])
+}
+
+me_points! : {} => Val
+me_points! = |{}| Db.scalar!("SELECT points FROM users WHERE id = ?", [Money.me!({})])
+
+# From one's own savings into one's own shares or fixed savings; those can come back, shares stay as long as one is a member
+# @Rpc
+# @Permission("coop.member")
+pay! : Str, Val => Val
+pay! = |to, given| {
+    me = Money.me!({})
+    c = Money.amount!(given)
+    if to == "savings" {
+        if c > Money.balance!(me, "term") { return Lyn.throw!(422, "There isn't that much in your fixed savings.") }
+        Money.transfer!(me, Lyn.null_val, ("term", 0 - c, "Back to savings"), ("savings", c, "From fixed savings"))
+        return mine!({})
+    }
+    if c > Money.balance!(me, "savings") { return Lyn.throw!(422, "There isn't that much in your savings.") }
+    match to {
+        "shares" => Money.transfer!(me, Lyn.null_val, ("savings", 0 - c, "For shares"), ("shares", c, "Shares"))
+        "term" => Money.transfer!(me, Lyn.null_val, ("savings", 0 - c, "Fixed"), ("term", c, "Fixed savings"))
+        _ => Lyn.throw!(422, "To what?")
+    }
+    mine!({})
+}
+
+# All movements of one's own account, a hundred at a time
+# @Rpc
+# @Permission("coop.member")
+statement! : Str, I64 => Val
+statement! = |account, before| Db.query!("SELECT m.id, m.account, m.cents, m.note, m.at, u.name AS by FROM moves m JOIN users u ON u.id = m.by_id WHERE m.user_id = ?1 AND (?2 = '' OR m.account = ?2) AND (?3 = 0 OR m.id < ?3) ORDER BY m.id DESC LIMIT 100", [Money.me!({}), Lyn.str(account), Lyn.int(before)])
+
+# @Route("GET", "/statement.csv")
+# @Permission("coop.member")
+statement_csv! : {} => Val
+statement_csv! = |{}| Http.csv!("statement.csv", Db.query!("SELECT m.at, m.account, m.cents / 100.0 AS amount, m.note, u.name AS by FROM moves m JOIN users u ON u.id = m.by_id WHERE m.user_id = ? ORDER BY m.id", [Money.me!({})]))
+
+# ---- The desk: cash that comes in or goes out over the counter ----
+
+# @Rpc
+# @Permission("cash.desk", label="Take and pay out cash", group="Coop")
+members! : {} => Val
+members! = |{}| Db.query!("SELECT u.id, u.name, COALESCE(SUM(m.cents), 0) AS savings FROM users u LEFT JOIN moves m ON m.user_id = u.id AND m.account = 'savings' WHERE u.role <> 'pending' GROUP BY u.id ORDER BY u.name", [])
+
+# Nobody serves himself: a cashier's own money goes through the hands of another cashier
+# @Rpc
+# @Permission("cash.desk")
+cash! : I64, Str, Val => Val
+cash! = |id, way, given| {
+    user = Lyn.int(id)
+    if user == Money.me!({}) { return Lyn.throw!(403, "Not for yourself. Ask a colleague.") }
+    if Db.one!("SELECT 1 FROM users WHERE id = ? AND role <> 'pending'", [user]).is_null() { return Lyn.throw!(404, "There is no such member.") }
+    c = Money.amount!(given)
+    match way {
+        "in" => Money.move!(user, "savings", c, "Deposit")
+        "out" => if c > Money.balance!(user, "savings") { Lyn.throw!(422, "There isn't that much.") } else { Money.move!(user, "savings", 0 - c, "Paid out") }
+        _ => Lyn.throw!(422, "In or out?")
+    }
+    members!({})
+}
+
+# ---- Votes, and new members ----
+
+# How many said what; who said it stays between the member and the coop
+# @Rpc
+# @Permission("coop.member")
+questions! : {} => Val
+questions! = |{}| Db.query!("SELECT q.id, q.title, q.open, (SELECT COUNT(*) FROM votes WHERE question_id = q.id AND yes) AS yes, (SELECT COUNT(*) FROM votes WHERE question_id = q.id AND NOT yes) AS no, (SELECT yes FROM votes WHERE question_id = q.id AND user_id = ?) AS mine FROM questions q ORDER BY q.open DESC, q.id", [Money.me!({})])
+
+# @Rpc
+# @Permission("coop.member")
+vote! : I64, Bool => Val
+vote! = |id, yes| {
+    if Db.one!("SELECT 1 FROM questions WHERE id = ? AND open", [Lyn.int(id)]).is_null() { return Lyn.throw!(422, "This vote is over.") }
+    _ = Db.exec!("INSERT INTO votes VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET yes = excluded.yes", [Lyn.int(id), Money.me!({}), Lyn.bool(yes)])
+    questions!({})
+}
+
+# @Rpc
+# @Permission("votes.lead", label="Open and close votes", group="Coop")
+close! : I64 => Val
+close! = |id| {
+    _ = Db.exec!("UPDATE questions SET open = 0 WHERE id = ?", [Lyn.int(id)])
+    questions!({})
+}
+
+# @Rpc
+# @Permission("members.admit", label="Admit members", group="Coop")
+waiting! : {} => Val
+waiting! = |{}| Db.query!("SELECT id, name, email, joined FROM users WHERE role = 'pending' ORDER BY id", [])
+
+# @Rpc
+# @Permission("members.admit")
+admit! : I64 => Val
+admit! = |id| {
+    _ = Db.exec!("UPDATE users SET role = 'member' WHERE id = ? AND role = 'pending'", [Lyn.int(id)])
+    Money.note!("Admitted member ${id.to_str()}")
+    waiting!({})
+}
+
+# @Admin(title="Money in the coop", type="table", group="Coop")
+# @Permission("admin.access")
+totals! : {} => Val
+totals! = |{}| Db.query!("SELECT account, SUM(cents) / 100.0 AS total, COUNT(DISTINCT user_id) AS members FROM moves GROUP BY account ORDER BY account", [])

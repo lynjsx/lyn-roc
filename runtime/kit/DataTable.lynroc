@@ -1,0 +1,18 @@
+# Rows of a query, searched in the browser:
+# <DataTable rows={rows} columns={[{ key: "name", label: "Name" }]} />
+DataTable! : Val => Html
+DataTable! = |props| {
+    columns = props.get("columns")
+    keys = Val.from(columns.items().map(|c| c.get("key")))
+    rows = State.use!("rows", props.get("rows"))
+    search = State.use!("search", "")
+    found = rows.keep_if(|row| keys.any(|key| row.get(key.to_str()).with_ascii_lowercased().contains(search.with_ascii_lowercased())))
+
+    <div class="data-table">
+        <input type="search" placeholder="Search" value={search} onInput={|e| { $search = e.target.value }} />
+        <table class="table">
+            <thead><tr>{columns.map(|c| <th>{c.get("label")}</th>)}</tr></thead>
+            <tbody>{found.map(|row| <tr>{keys.map(|key| <td>{row.get(key.to_str())}</td>)}</tr>)}</tbody>
+        </table>
+    </div>
+}

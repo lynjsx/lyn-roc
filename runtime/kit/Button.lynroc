@@ -1,0 +1,6 @@
+# A link that looks like a button: <Button label="New order" href="/orders/new" variant="primary" />
+Button! : Val => Html
+Button! = |props| {
+    variant = Lyn.get_str(props, "variant", "primary")
+    <a class={"btn btn-${variant}"} href={Lyn.get_str(props, "href", "/")}>{Lyn.get_str(props, "label", "Open")}</a>
+}

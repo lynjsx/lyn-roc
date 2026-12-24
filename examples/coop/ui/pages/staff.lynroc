@@ -1,0 +1,37 @@
+# @Page("/desk")
+# @Permission("cash.desk")
+Desk! : Val => Html
+Desk! = |_props| {
+    Lyn.page_title!("Cash desk")
+    me = Auth.user!({}).get("id")
+    members = State.use!("members", Coop.members!({}))
+    who = State.use!("who", 0)
+    amount = State.use!("amount", "")
+    cash = |way| {
+        $members = Coop.cash!(who, way, amount)
+        $amount = ""
+    }
+    <><Head title="Cash desk" about="What comes in and goes out over the counter" /><div class="content">
+        <section class="card"><form onSubmit={|e| { e.preventDefault(); cash("in") }}>
+            <div class="form-grid">
+                <label class="field"><span>Member</span><select value={who} onChange={|e| { $who = e.target.value.to_i64(0) }}><option value={0}>Who is it?</option>{members.keep_if(|m| m.get("id") != me).map(|m| <option value={m.get("id")}>{m.get("name")}</option>)}</select></label>
+                <label class="field"><span>Amount</span><input type="number" min="0.01" step="0.01" value={amount} onInput={|e| { $amount = e.target.value }} required /></label>
+            </div>
+            <div class="row-actions"><button type="submit" class="btn btn-primary" disabled={who == 0}>Take in</button><button type="button" class="btn" disabled={who == 0} onClick={|| cash("out")}>Pay out</button></div>
+        </form></section>
+        <section class="card"><div class="table-wrap"><table><thead><tr><th>Member</th><th class="num">Savings</th></tr></thead>
+            <tbody>{members.map(|m| <tr key={m.get("id")}><td>{m.get("name")}</td><td class="num">{Lyn.format_money(m.get("savings").to_i64(0))}</td></tr>)}</tbody></table></div></section>
+    </div></>
+}
+
+# @Page("/members")
+# @Permission("members.admit")
+Members! : Val => Html
+Members! = |_props| {
+    Lyn.page_title!("New members")
+    waiting = State.use!("waiting", Coop.waiting!({}))
+    <><Head title="New members" about="Who has applied" /><div class="content"><section class="card">
+        {if waiting.is_empty() { <p class="empty-state">Nobody waits.</p> } else { "" }}
+        {waiting.map(|w| <p key={w.get("id")} class="row-actions"><strong>{w.get("name")}</strong> <span class="muted">{w.get("email")}, {w.get("joined")}</span> <button type="button" class="btn btn-sm btn-primary" onClick={|| { $waiting = Coop.admit!(w.get("id")) }}>Admit</button></p>)}
+    </section></div></>
+}

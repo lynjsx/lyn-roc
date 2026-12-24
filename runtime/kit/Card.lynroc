@@ -1,0 +1,9 @@
+# A box with a heading: <Card title="Orders">...</Card>
+Card! : Val => Html
+Card! = |props| {
+    title = props.get("title")
+    <section class="card">
+        {if title.truthy() { <h3>{title}</h3> } else { "" }}
+        {props.get("children")}
+    </section>
+}

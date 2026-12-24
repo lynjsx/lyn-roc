@@ -1,0 +1,66 @@
+# @Page("/loans")
+# @Permission("coop.member")
+Loans! : Val => Html
+Loans! = |_props| {
+    Lyn.page_title!("Loans")
+    first = Loans.mine!({})
+    mine = State.use!("mine", first)
+    form = State.use!("form", Lyn.obj([("product", first.get("products").at(0).get("id")), ("amount", Lyn.str("")), ("months", Lyn.int(12)), ("purpose", Lyn.str("")), ("goods", Lyn.int(0)), ("comakers", Lyn.arr([]))]))
+    quote = State.use!("quote", Lyn.null_val)
+    pays = State.use!("pays", Lyn.obj([]))
+    <><Head title="Loans" about="At most three times your shares. Somebody else decides, and members answer for each other" /><div class="content">
+        {mine.get("asked_of_me").map(|a| <div key={a.get("id")} class="alert alert-info asked"><p><strong>{a.get("name")}</strong> asks you to answer for a loan of {Lyn.format_money(a.get("cents").to_i64(0))} over {a.get("months")} months: {a.get("purpose")}</p>
+            <div class="row-actions"><button type="button" class="btn btn-sm btn-primary" onClick={|| { $mine = Loans.answer!(a.get("id"), True) }}>I will</button><button type="button" class="btn btn-sm" onClick={|| { $mine = Loans.answer!(a.get("id"), False) }}>No</button></div></div>)}
+        {mine.get("loans").map(|l| <section key={l.get("id")} class="card loan">
+            <div class="card-header"><div><h2 class="card-title">{l.get("purpose")}</h2><div class="card-sub">{l.get("product")}, {l.get("at")}{if l.get("comakers").is_null() { "" } else { ". With: ${l.get("comakers").to_str()}" }}</div></div><span class="badge">{l.get("status")}</span></div>
+            <p>{Lyn.format_money(l.get("cents").to_i64(0))} in {l.get("months")} times {Lyn.format_money(l.get("monthly").to_i64(0))}. {if l.get("status") == "granted" { "To pay: ${Lyn.format_money(l.get("owed").to_i64(0))}" } else { "" }}</p>
+            {if l.get("status") == "granted" { <form class="row-actions" onSubmit={|e| { e.preventDefault(); $mine = Loans.pay!(l.get("id"), pays.get(l.get("id").to_str())); $pays = Lyn.obj([]) }}>
+                <input type="number" min="0.01" step="0.01" aria-label="How much" placeholder={Lyn.format_money(l.get("monthly").to_i64(0))} value={Lyn.coalesce(pays.get(l.get("id").to_str()), "")} onInput={|e| { $pays = Lyn.set(pays, l.get("id").to_str(), e.target.value) }} /><button type="submit" class="btn btn-sm btn-primary">Pay from my savings</button></form> } else { "" }}
+        </section>)}
+        <section class="card"><h2 class="card-title">Ask for a loan</h2><p class="muted">You can ask for {Lyn.format_money(mine.get("limit").to_i64(0))} at most.</p>
+            <form id="ask" onSubmit={|e| { e.preventDefault(); $mine = Loans.ask!(form); $form = Lyn.merge(form, Lyn.obj([("amount", Lyn.str("")), ("purpose", Lyn.str("")), ("comakers", Lyn.arr([]))])); $quote = Lyn.null_val }}>
+                <div class="form-grid">
+                    <label class="field"><span>Which one</span><select name="product" value={form.get("product")} onChange={|e| { $form = Lyn.set(form, "product", e.target.value.to_i64(0)); $quote = Lyn.null_val }}>{mine.get("products").map(|p| <option value={p.get("id")}>{p.get("name")}, {p.get("rate")} %{if p.get("flat").truthy() { " flat" } else { "" }}</option>)}</select></label>
+                    <label class="field"><span>Months</span><input name="months" type="number" min="1" max="120" value={form.get("months")} onInput={|e| { $form = Lyn.set(form, "months", e.target.value.to_i64(0)) }} required /></label>
+                    {mine.get("products").keep_if(|p| p.get("id") == form.get("product") and p.get("for_goods").truthy()).map(|_p| <label class="field"><span>What to buy</span><select name="goods" value={form.get("goods")} onChange={|e| { $form = Lyn.set(form, "goods", e.target.value.to_i64(0)) }}><option value={0}>Choose</option>{mine.get("goods").map(|g| <option value={g.get("id")}>{g.get("name")}, {Lyn.format_money(g.get("for_members").to_i64(0))}</option>)}</select></label>)}
+                    <label class="field"><span>{if mine.get("products").any(|p| p.get("id") == form.get("product") and p.get("for_goods").truthy()) { "Paid at once" } else { "Amount" }}</span><input name="amount" type="number" min="0" step="0.01" value={form.get("amount")} onInput={|e| { $form = Lyn.set(form, "amount", e.target.value) }} /></label>
+                    <label class="field"><span>For what</span><input name="purpose" maxlength="200" value={form.get("purpose")} onInput={|e| { $form = Lyn.set(form, "purpose", e.target.value) }} /></label>
+                </div>
+                {mine.get("products").keep_if(|p| p.get("id") == form.get("product")).map(|p| <p class="muted">{p.get("about")}. {p.get("months_from")} to {p.get("months_to")} months, from {Lyn.format_money(p.get("least").to_i64(0))} to {Lyn.format_money(p.get("most").to_i64(0))}, a fee of {p.get("fee")} %. Members who answer for it: {p.get("comakers")}.</p>)}
+                <div class="row-actions comakers">{mine.get("others").map(|o| <label key={o.get("id")}><input type="checkbox" value={o.get("id")} checked={form.get("comakers").any(|c| c == o.get("id"))} onChange={|e| { $form = Lyn.set(form, "comakers", if e.target.checked { form.get("comakers").append(o.get("id")) } else { form.get("comakers").drop_if(|c| c == o.get("id")) }) }} /> {o.get("name")}</label>)}</div>
+                {if quote.is_null() { "" } else { <p class="quote">{Lyn.format_money(quote.get("monthly").to_i64(0))} each month, {Lyn.format_money(quote.get("total").to_i64(0))} in all, {Lyn.format_money(quote.get("fee").to_i64(0))} fee.</p> }}
+                <div class="row-actions"><button type="submit" class="btn btn-primary">Ask</button><button type="button" class="btn" onClick={|| { $quote = Loans.quote!(form.get("product"), form.get("amount"), form.get("months")) }}>What would it cost?</button></div>
+            </form>
+        </section>
+    </div></>
+}
+
+# @Page("/requests")
+# @Permission("loans.decide")
+Requests! : Val => Html
+Requests! = |_props| {
+    Lyn.page_title!("Requests")
+    loans = State.use!("loans", Loans.requests!({}))
+    <><Head title="Requests" about="At most three times the shares, and never one's own. Large ones go on to the board" /><div class="content"><section class="card"><div class="table-wrap"><table>
+        <thead><tr><th>Member</th><th>For what</th><th>Answer for it</th><th class="num">Shares</th><th class="num">Amount</th><th class="num">Monthly</th><th></th></tr></thead>
+        <tbody>{loans.map(|l| <tr key={l.get("id")}><td>{l.get("name")}</td><td>{l.get("purpose")}<div class="muted">{l.get("product")}, {l.get("months")} months</div></td><td>{l.get("comakers")}</td><td class="num">{Lyn.format_money(l.get("shares").to_i64(0))}</td><td class="num">{Lyn.format_money(l.get("cents").to_i64(0))}</td><td class="num">{Lyn.format_money(l.get("monthly").to_i64(0))}</td>
+            <td>{if l.get("status") != "asked" { <span class="badge">{l.get("status")}</span> } else if l.get("own").truthy() { <span class="muted">Your own</span> } else { <div class="row-actions"><button type="button" class="btn btn-sm btn-primary" onClick={|| { $loans = Loans.decide!(l.get("id"), True) }}>{if l.get("for_board").truthy() { "To the board" } else { "Grant" }}</button><button type="button" class="btn btn-sm" onClick={|| { $loans = Loans.decide!(l.get("id"), False) }}>Refuse</button></div> }}</td></tr>)}</tbody>
+    </table></div></section></div></>
+}
+
+# @Page("/terms")
+# @Permission("loans.terms")
+Terms! : Val => Html
+Terms! = |_props| {
+    Lyn.page_title!("Terms")
+    products = State.use!("products", Loans.mine!({}).get("products"))
+    <><Head title="Terms of the loans" about="For what is asked from now on; granted loans stay as they are" /><div class="content">
+        {products.map(|p| <section key={p.get("id")} class="card"><h2 class="card-title">{p.get("name")}</h2><p class="card-sub">{p.get("about")}</p>
+            <form class="form-grid" onSubmit={|e| { e.preventDefault(); f = FormData.new(e.target); $products = Loans.set_terms!(p.get("id"), f.get("rate").to_f64(0), f.get("most").to_i64(0), f.get("months").to_i64(0)) }}>
+                <label class="field"><span>Percent a year</span><input name="rate" type="number" min="0.1" max="60" step="0.1" value={p.get("rate")} required /></label>
+                <label class="field"><span>At most</span><input name="most" type="number" min="100" step="1" value={p.get("most").to_i64(0) // 100} required /></label>
+                <label class="field"><span>Months at most</span><input name="months" type="number" min="1" max="120" value={p.get("months_to")} required /></label>
+                <div class="row-actions"><button type="submit" class="btn btn-sm btn-primary">Save</button></div>
+            </form></section>)}
+    </div></>
+}

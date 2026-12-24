@@ -1,0 +1,201 @@
+# What a loan costs: each month, in all, and the fee that is kept from what is paid out. All in cents.
+terms : Val, I64, I64 -> { monthly : I64, total : I64, fee : I64 }
+terms = |product, principal, months| {
+    p = principal.to_f64()
+    n = months.to_f64()
+    rate = product.get("rate").to_f64(0)
+    monthly = if product.get("flat").truthy() { (p + p * rate / 100 * n / 12) / n } else {
+        r = rate / 1200
+        var $f = 1.0.F64
+        for _ in 0.I64.to(months - 1) { $f = $f * (1 + r) }
+        p * r * $f / ($f - 1)
+    }
+    whole = Val.trunc(monthly + 0.5, 0)
+    { monthly: whole, total: whole * months, fee: Val.trunc(p * product.get("fee").to_f64(0) / 100 + 0.5, 0) }
+}
+
+product! : I64 => Val
+product! = |id| {
+    product = Db.one!("SELECT * FROM loan_products WHERE id = ?", [Lyn.int(id)])
+    if product.is_null() { Lyn.throw!(404, "There is no such loan.") } else { product }
+}
+
+owed! : Val => I64
+owed! = |loan| Db.scalar!("SELECT COALESCE(SUM(cents), 0) FROM moves WHERE loan_id = ? AND account = 'loan'", [loan]).to_i64(0)
+
+# One's own loans, what is asked of one for others, and what one could ask for
+# @Rpc
+# @Permission("coop.member")
+mine! : {} => Val
+mine! = |{}| {
+    me = Money.me!({})
+    Lyn.obj([
+        ("products", Db.query!("SELECT * FROM loan_products ORDER BY id", [])),
+        ("goods", Db.query!("SELECT id, name, for_members FROM goods WHERE by_loan AND stock > 0 ORDER BY id", [])),
+        ("others", Db.query!("SELECT id, name FROM users WHERE id <> ? AND role <> 'pending' ORDER BY name", [me])),
+        ("limit", Lyn.int(3 * Money.balance!(me, "shares") - Money.balance!(me, "loan"))),
+        ("loans", Db.query!("SELECT l.id, l.cents, l.months, l.monthly, l.total, l.purpose, l.status, l.at, p.name AS product, (SELECT COALESCE(SUM(cents), 0) FROM moves WHERE loan_id = l.id AND account = 'loan') AS owed, (SELECT group_concat(u.name || CASE WHEN c.answer IS NULL THEN ' (asked)' WHEN c.answer THEN '' ELSE ' (no)' END, ', ') FROM comakers c JOIN users u ON u.id = c.user_id WHERE c.loan_id = l.id) AS comakers FROM loans l JOIN loan_products p ON p.id = l.product_id WHERE l.user_id = ? ORDER BY l.id DESC", [me])),
+        ("asked_of_me", Db.query!("SELECT l.id, l.cents, l.months, l.purpose, u.name FROM comakers c JOIN loans l ON l.id = c.loan_id JOIN users u ON u.id = l.user_id WHERE c.user_id = ? AND c.answer IS NULL AND l.status = 'comakers' ORDER BY l.id", [me])),
+    ])
+}
+
+# What it would cost, before one asks
+# @Rpc
+# @Permission("coop.member")
+quote! : I64, Val, I64 => Val
+quote! = |product_id, given, months| {
+    product = product!(product_id)
+    c = Money.amount!(given)
+    if months < 1 or months > 120 { return Lyn.throw!(422, "How many months?") }
+    t = terms(product, c, months)
+    Lyn.obj([("monthly", Lyn.int(t.monthly)), ("total", Lyn.int(t.total)), ("fee", Lyn.int(t.fee)), ("interest", Lyn.int(t.total - c))])
+}
+
+# form: product, amount (for goods: what is paid at once), months, purpose, goods, comakers (their numbers)
+# @Rpc
+# @Permission("coop.member")
+# @RateLimit(20, 60)
+ask! : Val => Val
+ask! = |form| {
+    me = Money.me!({})
+    product = product!(Lyn.get_int(form, "product", 0))
+    months = Lyn.get_int(form, "months", 0)
+    for_goods = product.get("for_goods").truthy()
+    thing = if for_goods { Db.one!("SELECT * FROM goods WHERE id = ? AND by_loan AND stock > 0", [form.get("goods")]) } else { Lyn.null_val }
+    if for_goods and thing.is_null() { return Lyn.throw!(422, "What would you like to buy?") }
+    # A refrigerator costs what it costs: only what is paid at once is the member's to say
+    c = if for_goods { thing.get("for_members").to_i64(0) - (if form.get("amount").to_f64(0) == 0 { 0 } else { Money.amount!(form.get("amount")) }) } else { Money.amount!(form.get("amount")) }
+    if c < product.get("least").to_i64(0) or c > product.get("most").to_i64(0) { return Lyn.throw!(422, "This loan is for ${Lyn.format_money(product.get("least").to_i64(0))} to ${Lyn.format_money(product.get("most").to_i64(0))}.") }
+    if months < product.get("months_from").to_i64(0) or months > product.get("months_to").to_i64(0) { return Lyn.throw!(422, "For ${product.get("months_from").to_str()} to ${product.get("months_to").to_str()} months, please.") }
+    purpose = if for_goods { thing.get("name").to_str() } else { Money.text!(Lyn.get_str(form, "purpose", ""), 200, "What is it for?") }
+    if c + Money.balance!(me, "loan") > 3 * Money.balance!(me, "shares") { return Lyn.throw!(422, "A loan is at most three times your shares.") }
+    if !Db.one!("SELECT 1 FROM loans WHERE user_id = ? AND status IN ('comakers', 'asked', 'board')", [me]).is_null() { return Lyn.throw!(422, "You have asked already.") }
+    needed = product.get("comakers").to_i64(0)
+    chosen = Db.query!("SELECT id FROM users WHERE id IN (SELECT value FROM json_each(?)) AND id <> ? AND role <> 'pending'", [Lyn.str(Lyn.to_json(form.get("comakers"))), me])
+    if Lyn.len(chosen).to_i64_wrap() != needed { return Lyn.throw!(422, if needed == 1 { "One other member has to answer for it." } else { "${needed.to_str()} other members have to answer for it." }) }
+    t = terms(product, c, months)
+    done : Try({}, [Never])
+    done = Db.transaction!(|{}| {
+        id = Db.insert!("INSERT INTO loans (user_id, product_id, goods_id, cents, months, monthly, total, fee, purpose, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [me, product.get("id"), thing.get("id"), Lyn.int(c), Lyn.int(months), Lyn.int(t.monthly), Lyn.int(t.total), Lyn.int(t.fee), Lyn.str(purpose), Lyn.str(if needed == 0 { "asked" } else { "comakers" })])
+        for who in Lyn.items(chosen) { _ = Db.exec!("INSERT INTO comakers (loan_id, user_id) VALUES (?, ?)", [Lyn.int(id), who.get("id")]) }
+        Ok({})
+    })
+    match done { _ => mine!({}) }
+}
+
+# Do I answer for this loan of somebody else?
+# @Rpc
+# @Permission("coop.member")
+answer! : I64, Bool => Val
+answer! = |id, yes| {
+    if Db.exec!("UPDATE comakers SET answer = ? WHERE loan_id = ? AND user_id = ? AND answer IS NULL AND (SELECT status FROM loans WHERE id = loan_id) = 'comakers'", [Lyn.bool(yes), Lyn.int(id), Money.me!({})]) == 0 { return Lyn.throw!(404, "Nobody asks you for this.") }
+    _ = if !yes { Db.exec!("UPDATE loans SET status = 'refused' WHERE id = ? AND status = 'comakers'", [Lyn.int(id)]) } else { Db.exec!("UPDATE loans SET status = 'asked' WHERE id = ?1 AND status = 'comakers' AND NOT EXISTS (SELECT 1 FROM comakers WHERE loan_id = ?1 AND answer IS NOT 1)", [Lyn.int(id)]) }
+    mine!({})
+}
+
+# From one's savings: an instalment, or what one likes. Never more than is owed
+# @Rpc
+# @Permission("coop.member")
+pay! : I64, Val => Val
+pay! = |id, given| {
+    me = Money.me!({})
+    loan = Db.one!("SELECT * FROM loans WHERE id = ? AND user_id = ? AND status = 'granted'", [Lyn.int(id), me])
+    if loan.is_null() { return Lyn.throw!(404, "You have no such loan.") }
+    owed = owed!(loan.get("id"))
+    monthly = loan.get("monthly").to_i64(0)
+    c = if given.is_null() { if monthly > owed { owed } else { monthly } } else { Money.amount!(given) }
+    if c > owed { return Lyn.throw!(422, "That's more than you owe.") }
+    if c > Money.balance!(me, "savings") { return Lyn.throw!(422, "There isn't that much in your savings.") }
+    Money.transfer!(me, loan.get("id"), ("savings", 0 - c, "For the loan: ${loan.get("purpose").to_str()}"), ("loan", 0 - c, "Paid back"))
+    if c == owed { _ = Db.exec!("UPDATE loans SET status = 'paid' WHERE id = ?", [loan.get("id")]) }
+    mine!({})
+}
+
+# ---- Who decides ----
+
+# @Rpc
+# @Permission("loans.decide", label="Decide about loans", group="Coop")
+requests! : {} => Val
+requests! = |{}| Db.query!("SELECT l.id, l.user_id, l.cents, l.months, l.monthly, l.purpose, l.status, l.at, u.name, p.name AS product, l.cents > p.board_above AS for_board, (SELECT COALESCE(SUM(cents), 0) FROM moves WHERE user_id = l.user_id AND account = 'shares') AS shares, (SELECT group_concat(name, ', ') FROM users WHERE id IN (SELECT user_id FROM comakers WHERE loan_id = l.id)) AS comakers, l.user_id = ? AS own FROM loans l JOIN users u ON u.id = l.user_id JOIN loan_products p ON p.id = l.product_id ORDER BY l.status <> 'asked', l.id DESC LIMIT 50", [Money.me!({})])
+
+# A loan is granted: the member owes it with the interest, and gets it without the fee. Goods come from the shop instead of money
+grant! : Val => Try({}, [Gone, SoldOut])
+grant! = |loan| {
+    user = loan.get("user_id")
+    total = loan.get("total").to_i64(0)
+    what = "Loan: ${loan.get("purpose").to_str()}"
+    if Db.exec!("UPDATE loans SET status = 'granted', decided_by = ? WHERE id = ? AND status IN ('asked', 'board')", [Money.me!({}), loan.get("id")]) != 1 { return Err(Gone) }
+    if loan.get("goods_id").is_null() {
+        Money.transfer!(user, loan.get("id"), ("loan", total, what), ("savings", loan.get("cents").to_i64(0) - loan.get("fee").to_i64(0), what))
+        return Ok({})
+    }
+    price = Db.scalar!("SELECT for_members FROM goods WHERE id = ?", [loan.get("goods_id")]).to_i64(0)
+    down = price - loan.get("cents").to_i64(0)
+    if down > Money.balance!(user, "savings") or Db.exec!("UPDATE goods SET stock = stock - 1 WHERE id = ? AND stock > 0", [loan.get("goods_id")]) != 1 { return Err(SoldOut) }
+    _ = Db.insert!("INSERT INTO moves (user_id, account, cents, note, loan_id, by_id) VALUES (?, 'loan', ?, ?, ?, ?)", [user, Lyn.int(total), Lyn.str(what), loan.get("id"), Money.me!({})])
+    if down > 0 { Money.move!(user, "savings", 0 - down, "Paid at once: ${loan.get("purpose").to_str()}") }
+    _ = Db.insert!("INSERT INTO orders (user_id, goods_id, qty, cents, loan_id) VALUES (?, ?, 1, ?, ?)", [user, loan.get("goods_id"), Lyn.int(price), loan.get("id")])
+    Ok({})
+}
+
+granted! : Val => {}
+granted! = |loan| match Db.transaction!(|{}| grant!(loan)) {
+    Ok(_) => Money.note!("Granted a loan of ${Lyn.format_money(loan.get("cents").to_i64(0))} (nr. ${loan.get("id").to_str()})")
+    Err(Gone) => Lyn.throw!(404, "This is decided already.")
+    Err(SoldOut) => Lyn.throw!(422, "It is sold out, or what has to be paid at once isn't in the savings.")
+}
+
+# The loan officer: yes, no, or on to the board when it is a large one
+# @Rpc
+# @Permission("loans.decide")
+decide! : I64, Bool => Val
+decide! = |id, yes| {
+    loan = Db.one!("SELECT l.*, l.cents > p.board_above AS for_board FROM loans l JOIN loan_products p ON p.id = l.product_id WHERE l.id = ? AND l.status = 'asked'", [Lyn.int(id)])
+    if loan.is_null() { return Lyn.throw!(404, "This is decided already.") }
+    user = loan.get("user_id")
+    if user == Money.me!({}) { return Lyn.throw!(403, "Not your own loan. Ask a colleague.") }
+    if !yes { _ = Db.exec!("UPDATE loans SET status = 'refused', decided_by = ? WHERE id = ? AND status = 'asked'", [Money.me!({}), Lyn.int(id)])
+        return requests!({}) }
+    if loan.get("cents").to_i64(0) + Money.balance!(user, "loan") > 3 * Money.balance!(user, "shares") { return Lyn.throw!(422, "That's more than three times the shares.") }
+    if loan.get("for_board").truthy() { _ = Db.exec!("UPDATE loans SET status = 'board' WHERE id = ? AND status = 'asked'", [Lyn.int(id)]) } else { granted!(loan) }
+    requests!({})
+}
+
+# How many of the board there are, and how many it takes
+majority! : {} => I64
+majority! = |{}| Db.scalar!("SELECT COUNT(*) FROM users WHERE role IN ('chair', 'director')", []).to_i64(0) // 2 + 1
+
+# @Rpc
+# @Permission("board.vote", label="Vote in the board", group="Coop")
+for_board! : {} => Val
+for_board! = |{}| Db.query!("SELECT l.id, l.cents, l.months, l.monthly, l.purpose, u.name, p.name AS product, l.user_id = ?1 AS own, (SELECT COUNT(*) FROM loan_votes WHERE loan_id = l.id AND yes) AS yes, (SELECT COUNT(*) FROM loan_votes WHERE loan_id = l.id AND NOT yes) AS no, (SELECT yes FROM loan_votes WHERE loan_id = l.id AND user_id = ?1) AS mine FROM loans l JOIN users u ON u.id = l.user_id JOIN loan_products p ON p.id = l.product_id WHERE l.status = 'board' ORDER BY l.id", [Money.me!({})])
+
+# @Rpc
+# @Permission("board.vote")
+vote! : I64, Bool => Val
+vote! = |id, yes| {
+    loan = Db.one!("SELECT * FROM loans WHERE id = ? AND status = 'board'", [Lyn.int(id)])
+    if loan.is_null() { return Lyn.throw!(404, "This is decided already.") }
+    if loan.get("user_id") == Money.me!({}) { return Lyn.throw!(403, "Not about your own loan.") }
+    _ = Db.exec!("INSERT INTO loan_votes VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET yes = excluded.yes", [Lyn.int(id), Money.me!({}), Lyn.bool(yes)])
+    votes = Db.scalar!("SELECT COUNT(*) FROM loan_votes WHERE loan_id = ? AND yes = ?", [Lyn.int(id), Lyn.bool(yes)]).to_i64(0)
+    if votes >= majority!({}) {
+        if yes { granted!(loan) } else { _ = Db.exec!("UPDATE loans SET status = 'refused', decided_by = ? WHERE id = ?", [Money.me!({}), Lyn.int(id)])
+            {} }
+    }
+    for_board!({})
+}
+
+# The terms of a loan, for those that are asked for from now on
+# @Rpc
+# @Permission("loans.terms", label="Change the terms of loans", group="Coop")
+set_terms! : I64, F64, Val, I64 => Val
+set_terms! = |id, rate, most, months| {
+    _ = product!(id)
+    if !(rate > 0 and rate <= 60) { return Lyn.throw!(422, "A rate from 0 to 60 percent, please.") }
+    c = most.to_i64(0) * 100
+    if c < 10000 or c > 100000000 or months < 1 or months > 120 { return Lyn.throw!(422, "At most how much, and for how long?") }
+    if Db.exec!("UPDATE loan_products SET rate = ?, most = ?, months_to = ? WHERE id = ? AND least <= ? AND months_from <= ?", [Lyn.num(rate), Lyn.int(c), Lyn.int(months), Lyn.int(id), Lyn.int(c), Lyn.int(months)]) == 0 { return Lyn.throw!(422, "That's less than the least of this loan.") }
+    Money.note!("New terms for loan type ${id.to_str()}")
+    Db.query!("SELECT * FROM loan_products ORDER BY id", [])
+}

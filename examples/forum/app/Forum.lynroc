@@ -1,0 +1,193 @@
+# How many posts there are; the first page says when there are new ones
+# @Rpc
+# @Public
+count! : {} => I64
+count! = |{}| Db.scalar!("SELECT COUNT(*) FROM posts WHERE hidden = 0", []).to_i64(0)
+
+per_page : I64
+per_page = 20
+
+# order: "" is the newest talk first, "votes", or "open" for what has no answer that helped
+threads! : Str, Str, Str, Str, I64 => Val
+threads! = |category, words, tag, order, page| Db.query!("SELECT t.id, t.title, t.locked, t.pinned, (SELECT group_concat(tag, ' ') FROM tags WHERE thread_id = t.id) AS tags, EXISTS (SELECT 1 FROM polls WHERE thread_id = t.id) AS poll, t.solution_id, u.name AS writer, c.name AS category, c.slug, c.color, COUNT(p.id) - 1 AS replies, MAX(p.at) AS last, (SELECT COUNT(*) FROM votes v JOIN posts f ON f.id = v.post_id WHERE f.thread_id = t.id) AS votes FROM threads t JOIN users u ON u.id = t.user_id JOIN categories c ON c.id = t.category_id LEFT JOIN posts p ON p.thread_id = t.id AND p.hidden = 0 WHERE (?1 = '' OR c.slug = ?1) AND (?5 = '' OR EXISTS (SELECT 1 FROM tags g WHERE g.thread_id = t.id AND g.tag = ?5)) AND (?6 <> 'open' OR (t.solution_id IS NULL AND NOT t.locked)) AND (?2 = '' OR instr(lower(t.title), lower(?2)) OR EXISTS (SELECT 1 FROM posts x WHERE x.thread_id = t.id AND x.hidden = 0 AND instr(lower(x.body), lower(?2)))) GROUP BY t.id ORDER BY t.pinned DESC, CASE WHEN ?6 = 'votes' THEN votes ELSE 0 END DESC, last DESC, t.id DESC LIMIT ?3 OFFSET ?4", [Lyn.str(category), Lyn.str(words), Lyn.int(per_page + 1), Lyn.int((page - 1) * per_page), Lyn.str(tag), Lyn.str(order)])
+
+thread! : I64 => Val
+thread! = |id| {
+    t = Db.one!("SELECT t.*, c.name AS category, c.slug, c.color FROM threads t JOIN categories c ON c.id = t.category_id WHERE t.id = ?", [Lyn.int(id)])
+    if t.is_null() { return Lyn.throw!(404, "There is no such thread.") }
+    t
+}
+
+# The posts of a thread. The words of a hidden one are for moderators only.
+posts! : I64 => Val
+posts! = |thread_id| Lyn.arr(Db.query!("SELECT p.id, p.user_id, p.at, p.hidden, p.edited, CASE WHEN p.hidden AND NOT ?3 THEN '' ELSE p.body END AS body, u.name, u.role, (SELECT COUNT(*) FROM votes WHERE post_id = p.id) AS votes, EXISTS (SELECT 1 FROM votes WHERE post_id = p.id AND user_id = ?2) AS voted FROM posts p JOIN users u ON u.id = p.user_id WHERE p.thread_id = ?1 ORDER BY p.id", [Lyn.int(thread_id), Auth.user!({}).get("id"), Lyn.bool(Auth.is_allowed!("forum.moderate"))]).map(|p| p.set("blocks", Markdown.blocks(p.get("body").to_str())).set("quote", Lyn.str(p.get("body").to_str().split_on("\n").get(0) ?? ""))))
+
+show! : I64 => Val
+show! = |id| {
+    t = thread!(id)
+    Lyn.obj([("locked", t.get("locked")), ("pinned", t.get("pinned")), ("solution_id", t.get("solution_id")), ("poll", poll!(id)), ("kept", Lyn.bool(!Db.one!("SELECT 1 FROM bookmarks WHERE user_id = ? AND thread_id = ?", [me!({}), Lyn.int(id)]).is_null())), ("posts", posts!(id))])
+}
+
+# How a poll stands; who voted for what stays between them and the database
+poll! : I64 => Val
+poll! = |thread_id| {
+    p = Db.one!("SELECT id, question, (SELECT COUNT(*) FROM poll_votes WHERE poll_id = polls.id) AS all_votes, (SELECT option_id FROM poll_votes WHERE poll_id = polls.id AND user_id = ?) AS mine FROM polls WHERE thread_id = ?", [me!({}), Lyn.int(thread_id)])
+    if p.is_null() { p } else { p.set("options", Db.query!("SELECT id, text, (SELECT COUNT(*) FROM poll_votes WHERE option_id = o.id) AS votes FROM poll_options o WHERE poll_id = ? ORDER BY id", [p.get("id")])) }
+}
+
+post! : I64 => Val
+post! = |id| {
+    p = Db.one!("SELECT p.*, t.locked, t.user_id AS asked_by FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = ?", [Lyn.int(id)])
+    if p.is_null() or (p.get("hidden").truthy() and !Auth.is_allowed!("forum.moderate")) { return Lyn.throw!(404, "This post is gone.") }
+    p
+}
+
+words! : Str => Str
+words! = |given| {
+    text = given.trim()
+    if text.is_empty() or text.count_utf8_bytes() > 10000 { return Lyn.throw!(422, "1 to 10,000 characters, please.") }
+    text
+}
+
+me! : {} => Val
+me! = |{}| Auth.user!({}).get("id")
+
+# @Rpc
+# @Permission("forum.write", label="Write", group="Forum")
+# @RateLimit(10, 60)
+open! : I64, Str, Str, Val => I64
+open! = |category_id, title, body, more| {
+    t = title.trim()
+    if t.is_empty() or t.count_utf8_bytes() > 200 { return Lyn.throw!(422, "A title of at most 200 characters, please.") }
+    text = words!(body)
+    if Db.one!("SELECT 1 FROM categories WHERE id = ?", [Lyn.int(category_id)]).is_null() { return Lyn.throw!(422, "Where does it belong?") }
+    # three tags at most, of small letters, digits and -
+    tags = Lyn.get_str(more, "tags", "").with_ascii_lowercased().split_on(",").map(|x| x.trim()).keep_if(|x| !x.is_empty())
+    if tags.len() > 3 or tags.any(|x| x.count_utf8_bytes() > 24 or x.to_utf8().any(|b| !((b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45))) { return Lyn.throw!(422, "At most three tags, of letters, digits and -.") }
+    question = Lyn.get_str(more, "question", "").trim()
+    options = Lyn.get_str(more, "options", "").split_on("\n").map(|x| x.trim()).keep_if(|x| !x.is_empty())
+    if question != "" and (options.len() < 2 or options.len() > 8 or question.count_utf8_bytes() > 200 or options.any(|x| x.count_utf8_bytes() > 100)) { return Lyn.throw!(422, "A poll has a question and two to eight answers, one on each line.") }
+    Db.begin_tx!({})
+    id = Db.insert!("INSERT INTO threads (category_id, user_id, title) VALUES (?, ?, ?)", [Lyn.int(category_id), me!({}), Lyn.str(t)])
+    _ = Db.insert!("INSERT INTO posts (thread_id, user_id, body) VALUES (?, ?, ?)", [Lyn.int(id), me!({}), Lyn.str(text)])
+    for tag in tags { _ = Db.exec!("INSERT OR IGNORE INTO tags VALUES (?, ?)", [Lyn.int(id), Lyn.str(tag)]) }
+    if question != "" {
+        poll = Db.insert!("INSERT INTO polls (thread_id, question) VALUES (?, ?)", [Lyn.int(id), Lyn.str(question)])
+        for o in options { _ = Db.insert!("INSERT INTO poll_options (poll_id, text) VALUES (?, ?)", [Lyn.int(poll), Lyn.str(o)]) }
+    }
+    Notices.of_post!(Lyn.int(id), Lyn.null_val, text)
+    Db.commit_tx!({})
+    Live.publish!("forum", Lyn.null_val)
+    id
+}
+
+# @Rpc
+# @Permission("forum.write")
+# @RateLimit(20, 60)
+reply! : I64, Str => Val
+reply! = |thread_id, body| {
+    t = thread!(thread_id)
+    if t.get("locked").truthy() { return Lyn.throw!(422, "This thread is closed.") }
+    text = words!(body)
+    _ = Db.insert!("INSERT INTO posts (thread_id, user_id, body) VALUES (?, ?, ?)", [Lyn.int(thread_id), me!({}), Lyn.str(text)])
+    Notices.of_post!(Lyn.int(thread_id), t.get("user_id"), text)
+    Live.publish!("forum", Lyn.null_val)
+    show!(thread_id)
+}
+
+# One's own post only, a moderator's hand included
+# @Rpc
+# @Permission("forum.write")
+edit! : I64, Str => Val
+edit! = |id, body| {
+    p = post!(id)
+    if p.get("user_id") != me!({}) { return Lyn.throw!(403, "This is somebody else's post.") }
+    if p.get("locked").truthy() { return Lyn.throw!(422, "This thread is closed.") }
+    _ = Db.insert!("INSERT INTO revisions (post_id, body) VALUES (?, ?)", [Lyn.int(id), p.get("body")])
+    _ = Db.exec!("UPDATE posts SET body = ?, edited = 1 WHERE id = ?", [Lyn.str(words!(body)), Lyn.int(id)])
+    show!(p.get("thread_id").to_i64(0))
+}
+
+# @Rpc
+# @Permission("forum.write")
+vote! : I64 => Val
+vote! = |id| {
+    p = post!(id)
+    if p.get("user_id") == me!({}) { return Lyn.throw!(422, "Not for your own post.") }
+    if Db.exec!("DELETE FROM votes WHERE post_id = ? AND user_id = ?", [Lyn.int(id), me!({})]) == 0 {
+        _ = Db.exec!("INSERT INTO votes VALUES (?, ?)", [Lyn.int(id), me!({})])
+    }
+    show!(p.get("thread_id").to_i64(0))
+}
+
+# Who asked says which answer helped
+# @Rpc
+# @Permission("forum.write")
+solve! : I64 => Val
+solve! = |id| {
+    p = post!(id)
+    if p.get("asked_by") != me!({}) and !Auth.is_allowed!("forum.moderate") { return Lyn.throw!(403, "Only who asked can say that.") }
+    _ = Db.exec!("UPDATE threads SET solution_id = CASE WHEN solution_id = ?1 THEN NULL ELSE ?1 END WHERE id = ?2", [Lyn.int(id), p.get("thread_id")])
+    if thread!(p.get("thread_id").to_i64(0)).get("solution_id").to_i64(0) == id { Notices.tell!(p.get("user_id"), "solution", p.get("thread_id")) }
+    show!(p.get("thread_id").to_i64(0))
+}
+
+# @Rpc
+# @Permission("forum.moderate", label="Hide posts and close threads", group="Forum")
+hide! : I64, Bool => Val
+hide! = |id, yes| {
+    p = post!(id)
+    _ = Db.exec!("UPDATE posts SET hidden = ? WHERE id = ?", [Lyn.bool(yes), Lyn.int(id)])
+    show!(p.get("thread_id").to_i64(0))
+}
+
+# @Rpc
+# @Permission("forum.moderate")
+lock! : I64, Bool => Val
+lock! = |thread_id, yes| {
+    _ = Db.exec!("UPDATE threads SET locked = ? WHERE id = ?", [Lyn.bool(yes), Lyn.int(thread_id)])
+    show!(thread_id)
+}
+
+# @Rpc
+# @Permission("forum.moderate")
+pin! : I64, Bool => Val
+pin! = |thread_id, yes| {
+    _ = Db.exec!("UPDATE threads SET pinned = ? WHERE id = ?", [Lyn.bool(yes), Lyn.int(thread_id)])
+    show!(thread_id)
+}
+
+# One vote for each person; another answer replaces it
+# @Rpc
+# @Permission("forum.write")
+choose! : I64, I64 => Val
+choose! = |thread_id, option_id| {
+    if thread!(thread_id).get("locked").truthy() { return Lyn.throw!(422, "This thread is closed.") }
+    if Db.exec!("INSERT INTO poll_votes (poll_id, user_id, option_id) SELECT p.id, ?1, o.id FROM polls p JOIN poll_options o ON o.poll_id = p.id WHERE p.thread_id = ?2 AND o.id = ?3 ON CONFLICT DO UPDATE SET option_id = excluded.option_id", [me!({}), Lyn.int(thread_id), Lyn.int(option_id)]) == 0 { return Lyn.throw!(404, "This poll has no such answer.") }
+    show!(thread_id)
+}
+
+# @Rpc
+# @Auth
+keep! : I64 => Val
+keep! = |thread_id| {
+    _ = thread!(thread_id)
+    if Db.exec!("DELETE FROM bookmarks WHERE user_id = ? AND thread_id = ?", [me!({}), Lyn.int(thread_id)]) == 0 { _ = Db.exec!("INSERT INTO bookmarks VALUES (?, ?)", [me!({}), Lyn.int(thread_id)]) }
+    show!(thread_id)
+}
+
+# How a text will look
+# @Rpc
+# @Permission("forum.write")
+preview! : Str => Val
+preview! = |text| Markdown.blocks(words!(text))
+
+# Threads that are perhaps about the same, while one writes a title
+# @Rpc
+# @Permission("forum.write")
+similar! : Str => Val
+similar! = |title| {
+    long = title.split_on(" ").map(|w| w.trim().with_ascii_lowercased()).keep_if(|w| w.count_utf8_bytes() > 3).take_first(8)
+    if long.is_empty() { return Lyn.arr([]) }
+    Db.query!("SELECT t.id, t.title FROM threads t JOIN json_each(?) w ON instr(lower(t.title), w.value) GROUP BY t.id ORDER BY COUNT(*) DESC, t.id DESC LIMIT 5", [Lyn.str(Lyn.to_json(Lyn.arr(long.map(|w| Lyn.str(w)))))])
+}

@@ -1,0 +1,23 @@
+# @Module(Products)
+import Catalog
+
+# @Page("/products")
+Products! : Val => Html
+Products! = |_props| {
+    q = Http.query!("q").trim()
+    by_price = Http.query!("sort") == "price"
+    Lyn.page_title!(if q.is_empty() { "Products" } else { "Products matching ${q}" })
+    found = Catalog.all.keep_if(|p| p.name.with_ascii_lowercased().contains(q.with_ascii_lowercased()))
+    items = Lyn.sort_by(found, |p| if by_price { Lyn.int(p.price) } else { Lyn.str(p.name) })
+    <section>
+        <h1>Products</h1>
+        <div class="tabs">
+            <a href="/products">By name</a>
+            <a href="/products?sort=price">By price</a>
+        </div>
+        <ul class="products">
+            {items.map(|p| <li><a href={"/products/${p.sku}"}>{p.name}</a><span>{Catalog.money(p.price)}</span></li>)}
+        </ul>
+        {if items.is_empty() { <p>No products match "{q}".</p> } else { "" }}
+    </section>
+}

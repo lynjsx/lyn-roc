@@ -1,0 +1,25 @@
+# Everybody may call this function. Auth instead of Public is for signed-in users, Permission for some of them.
+# @Rpc
+# @Public
+order_tickets! : I64 => Str
+order_tickets! = |quantity| {
+    if quantity < 1 or quantity > 20 { return "Order between 1 and 20 tickets." }
+    "Ordered: ${quantity.to_str()} tickets"
+}
+
+# The buttons and the total work in the browser; the order goes to the server function order_tickets!.
+Tickets! : Val => Html
+Tickets! = |_props| {
+    price = 25
+    quantity = State.use!("quantity", 2)
+    answer = State.use!("answer", "")
+
+    <div>
+        <button type="button" disabled={quantity == 0} onClick={|| { $quantity = quantity - 1 }}>-</button>
+        {" "}{quantity} tickets{" "}
+        <button type="button" onClick={|| { $quantity = quantity + 1 }}>+</button>
+        <p>Total: ${quantity * price}</p>
+        <button type="button" onClick={|| { $answer = order_tickets!(quantity) }}>Order</button>
+        {if answer != "" { <p>{answer}</p> } else { "" }}
+    </div>
+}

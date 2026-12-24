@@ -1,0 +1,22 @@
+# The forum for programs: what everybody can read, as JSON
+
+# @Route("GET", "/api/v1/threads")
+# @Public
+# @RateLimit(60, 60)
+threads! : {} => Val
+threads! = |{}| {
+    asked = Lyn.str(Http.query!("page")).to_i64(1)
+    page = if asked < 1 or asked > 10000 { 1 } else { asked }
+    found = Forum.threads!(Http.query!("category"), Http.query!("q"), Http.query!("tag"), "", page).items()
+    Lyn.obj([("page", Lyn.int(page)), ("more", Lyn.bool(found.len() > 20)), ("threads", Lyn.arr(found.take_first(20)))])
+}
+
+# @Route("GET", "/api/v1/threads/{id}")
+# @Public
+# @RateLimit(60, 60)
+thread! : {} => Val
+thread! = |{}| {
+    t = Forum.thread!(Lyn.str(Http.param!("id")).to_i64(0))
+    posts = Db.query!("SELECT p.id, p.body, p.at, u.name AS writer, (SELECT COUNT(*) FROM votes WHERE post_id = p.id) AS votes FROM posts p JOIN users u ON u.id = p.user_id WHERE p.thread_id = ? AND NOT p.hidden ORDER BY p.id", [t.get("id")])
+    Lyn.obj([("id", t.get("id")), ("title", t.get("title")), ("category", t.get("slug")), ("solution_id", t.get("solution_id")), ("posts", posts)])
+}

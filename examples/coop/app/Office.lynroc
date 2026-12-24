@@ -1,0 +1,94 @@
+# ---- Petty cash: small sums that are paid out of a box ----
+
+petty_sum! : {} => I64
+petty_sum! = |{}| Db.scalar!("SELECT COALESCE(SUM(cents), 0) FROM petty", []).to_i64(0)
+
+# @Rpc
+# @Permission("petty.see|petty.run", label="See the petty cash", group="Coop")
+petty! : {} => Val
+petty! = |{}| Lyn.obj([("cents", Lyn.int(petty_sum!({}))), ("rows", Db.query!("SELECT p.id, p.cents, p.kind, p.payee, p.purpose, p.at, u.name AS by FROM petty p JOIN users u ON u.id = p.by_id ORDER BY p.id DESC LIMIT 100", []))])
+
+# @Rpc
+# @Permission("petty.run", label="Pay from the petty cash", group="Coop")
+petty_out! : Val => Val
+petty_out! = |form| {
+    c = Money.amount!(form.get("amount"))
+    kind = Money.text!(Lyn.get_str(form, "kind", ""), 40, "What kind of cost is it?")
+    payee = Money.text!(Lyn.get_str(form, "payee", ""), 100, "Who gets it?")
+    purpose = Money.text!(Lyn.get_str(form, "purpose", ""), 200, "What is it for?")
+    if c > petty_sum!({}) { return Lyn.throw!(422, "There isn't that much in the box.") }
+    _ = Db.insert!("INSERT INTO petty (cents, kind, payee, purpose, by_id) VALUES (?, ?, ?, ?, ?)", [Lyn.int(0 - c), Lyn.str(kind), Lyn.str(payee), Lyn.str(purpose), Money.me!({})])
+    petty!({})
+}
+
+# Filled up by the board, not by who pays out of it
+# @Rpc
+# @Permission("board.vote")
+petty_in! : Val => Val
+petty_in! = |given| {
+    c = Money.amount!(given)
+    _ = Db.insert!("INSERT INTO petty (cents, kind, payee, purpose, by_id) VALUES (?, 'Filled up', 'The coop', '', ?)", [Lyn.int(c), Money.me!({})])
+    Money.note!("Filled up the petty cash with ${Lyn.format_money(c)}")
+    petty!({})
+}
+
+# ---- The board ----
+
+# @Rpc
+# @Permission("coop.member")
+motions! : {} => Val
+motions! = |{}| Db.query!("SELECT m.id, m.title, m.about, m.status, m.at, u.name AS by, (SELECT COUNT(*) FROM motion_votes WHERE motion_id = m.id AND yes) AS yes, (SELECT COUNT(*) FROM motion_votes WHERE motion_id = m.id AND NOT yes) AS no, (SELECT yes FROM motion_votes WHERE motion_id = m.id AND user_id = ?) AS mine FROM motions m JOIN users u ON u.id = m.by_id ORDER BY m.status <> 'open', m.id DESC LIMIT 50", [Money.me!({})])
+
+# @Rpc
+# @Permission("board.vote")
+propose! : Str, Str => Val
+propose! = |title, about| {
+    _ = Db.insert!("INSERT INTO motions (title, about, by_id) VALUES (?, ?, ?)", [Lyn.str(Money.text!(title, 150, "A title, please.")), Lyn.str(Money.text!(about, 2000, "A few words about it, please.")), Money.me!({})])
+    motions!({})
+}
+
+# @Rpc
+# @Permission("board.vote")
+vote! : I64, Bool => Val
+vote! = |id, yes| {
+    if Db.one!("SELECT 1 FROM motions WHERE id = ? AND status = 'open'", [Lyn.int(id)]).is_null() { return Lyn.throw!(404, "This is decided already.") }
+    _ = Db.exec!("INSERT INTO motion_votes VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET yes = excluded.yes", [Lyn.int(id), Money.me!({}), Lyn.bool(yes)])
+    votes = Db.scalar!("SELECT COUNT(*) FROM motion_votes WHERE motion_id = ? AND yes = ?", [Lyn.int(id), Lyn.bool(yes)]).to_i64(0)
+    if votes >= Loans.majority!({}) { _ = Db.exec!("UPDATE motions SET status = ? WHERE id = ?", [Lyn.str(if yes { "accepted" } else { "rejected" }), Lyn.int(id)]) }
+    motions!({})
+}
+
+# ---- Who works here ----
+
+# Names and jobs are for all members. What somebody earns is for that person, and for who has staff.pay: for others it isn't even in the answer
+# @Rpc
+# @Permission("coop.member")
+staff! : {} => Val
+staff! = |{}| Db.query!("SELECT u.id, u.name, s.job, s.department, CASE WHEN ?1 OR s.user_id = ?2 THEN s.salary END AS salary FROM staff s JOIN users u ON u.id = s.user_id ORDER BY u.name", [Lyn.bool(Auth.is_allowed!("staff.pay")), Money.me!({})])
+
+# @Rpc
+# @Permission("staff.pay", label="See and change what people earn", group="Coop")
+set_salary! : I64, Val => Val
+set_salary! = |id, given| {
+    if Lyn.int(id) == Money.me!({}) { return Lyn.throw!(403, "Not for yourself.") }
+    if Db.exec!("UPDATE staff SET salary = ? WHERE user_id = ?", [Lyn.int(Money.amount!(given)), Lyn.int(id)]) == 0 { return Lyn.throw!(404, "This person doesn't work here.") }
+    Money.note!("Changed the salary of member ${id.to_str()}")
+    staff!({})
+}
+
+# ---- For the Admin Console ----
+
+# @Admin(title="At a glance", type="stats", group="Coop", order=1)
+# @Permission("admin.access")
+glance! : {} => Val
+glance! = |{}| Db.one!("SELECT (SELECT COUNT(*) FROM users WHERE role <> 'pending') AS members, (SELECT COUNT(*) FROM users WHERE role = 'pending') AS waiting, (SELECT COUNT(*) FROM loans WHERE status IN ('asked', 'board')) AS loans_to_decide, (SELECT COUNT(*) FROM orders WHERE status = 'ordered') AS open_orders", [])
+
+# @Admin(title="What was decided", type="log", group="Coop", order=3)
+# @Permission("admin.access")
+log! : {} => Val
+log! = |{}| Db.query!("SELECT l.at, u.name, l.what FROM log l LEFT JOIN users u ON u.id = l.by_id ORDER BY l.id DESC LIMIT 200", [])
+
+# @Admin(title="Loans by state", type="chart", group="Coop", order=2)
+# @Permission("admin.access")
+loans_chart! : {} => Val
+loans_chart! = |{}| Db.query!("SELECT status AS label, COUNT(*) AS value FROM loans GROUP BY status ORDER BY status", [])

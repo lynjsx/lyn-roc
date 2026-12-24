@@ -1,0 +1,85 @@
+# A vote is worth 10, an answer that helped 25; hidden posts are worth nothing
+points : Str
+points = "((SELECT COUNT(*) FROM votes v JOIN posts p ON p.id = v.post_id WHERE p.user_id = u.id AND NOT p.hidden) * 10 + (SELECT COUNT(*) FROM threads t JOIN posts p ON p.id = t.solution_id WHERE p.user_id = u.id AND NOT p.hidden) * 25)"
+
+# Found by the number, or by the name behind an @. Never with the address
+profile! : Str => Val
+profile! = |who| {
+    u = Db.one!("SELECT u.id, u.name, u.role, u.bio, u.joined, u.suspended_until, ${points} AS points, (SELECT COUNT(*) FROM posts WHERE user_id = u.id AND NOT hidden) AS posts, (SELECT COUNT(*) FROM threads WHERE user_id = u.id) AS threads, (SELECT COUNT(*) FROM threads t JOIN posts p ON p.id = t.solution_id WHERE p.user_id = u.id AND NOT p.hidden) AS solved, (SELECT COUNT(*) FROM votes v JOIN posts p ON p.id = v.post_id WHERE p.user_id = u.id AND NOT p.hidden) AS votes FROM users u WHERE u.id = ?1 OR u.name = ?1 LIMIT 1", [Lyn.str(who)])
+    if u.is_null() { return Lyn.throw!(404, "There is nobody with this name.") }
+    at_least = |field, n| u.get(field).to_i64(0) >= n
+    badges = [("Said something", "a first post", at_least("posts", 1)), ("Helper", "an answer that helped", at_least("solved", 1)), ("Liked", "two votes", at_least("votes", 2)), ("Regular", "ten posts", at_least("posts", 10)), ("Moderator", "looks after the forum", u.get("role") == "moderator")]
+    u.set("badges", Lyn.arr(badges.keep_if(|(_, _, yes)| yes).map(|(name, why, _)| Lyn.obj([("name", Lyn.str(name)), ("why", Lyn.str(why))]))))
+}
+
+posts! : Val => Val
+posts! = |user| Db.query!("SELECT p.id, p.at, p.thread_id, t.title, substr(p.body, 1, 200) AS body FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.user_id = ? AND NOT p.hidden ORDER BY p.id DESC LIMIT 20", [user])
+
+best! : {} => Val
+best! = |{}| Db.query!("SELECT * FROM (SELECT u.id, u.name, ${points} AS points, (SELECT COUNT(*) FROM posts WHERE user_id = u.id AND NOT hidden) AS posts FROM users u) WHERE posts > 0 ORDER BY points DESC, posts DESC, name LIMIT 50", [])
+
+# ---- One's own account ----
+
+# @Rpc
+# @Auth
+save! : Str => Bool
+save! = |bio| {
+    if bio.count_utf8_bytes() > 500 { return Lyn.throw!(422, "At most 500 characters, please.") }
+    _ = Db.exec!("UPDATE users SET bio = ? WHERE id = ?", [Lyn.str(bio.trim()), Auth.user!({}).get("id")])
+    True
+}
+
+# A new password ends all sessions, so this one starts again
+# @Rpc
+# @Auth
+# @RateLimit(5, 300)
+password! : Str, Str => Bool
+password! = |old, new| {
+    me = Auth.user!({}).get("id")
+    user = Db.one!("SELECT * FROM users WHERE id = ?", [me])
+    if !Auth.verify_password!(old, user.get("password_hash")) { return Lyn.throw!(422, "The old password is another one.") }
+    if new.count_utf8_bytes() < 10 { return Lyn.throw!(422, "The password needs 10 characters or more.") }
+    _ = Db.exec!("UPDATE users SET password_hash = ? WHERE id = ?", [Lyn.str(Auth.hash_password!(new)), me])
+    Auth.login!(Db.one!("SELECT * FROM users WHERE id = ?", [me]))
+    True
+}
+
+# Everything the forum knows about oneself
+# @Route("GET", "/my-data.json")
+# @Auth
+mine! : {} => Val
+mine! = |{}| {
+    me = Auth.user!({}).get("id")
+    Http.set_header!("Content-Disposition", "attachment; filename=\"my-data.json\"")
+    Lyn.obj([
+        ("account", Db.one!("SELECT name, email, bio, joined FROM users WHERE id = ?", [me])),
+        ("posts", Db.query!("SELECT thread_id, body, at FROM posts WHERE user_id = ? ORDER BY id", [me])),
+        ("messages", Db.query!("SELECT a.name AS sender, b.name AS receiver, m.body, m.at FROM messages m JOIN users a ON a.id = m.from_id JOIN users b ON b.id = m.to_id WHERE ? IN (m.from_id, m.to_id) ORDER BY m.id", [me])),
+    ])
+}
+
+# ---- Messages between two people; nobody else sees them, moderators included ----
+
+# @Rpc
+# @Auth
+talks! : {} => Val
+talks! = |{}| Db.query!("SELECT u.id, u.name, m.body AS last, m.at FROM users u JOIN messages m ON m.id = (SELECT MAX(id) FROM messages WHERE (from_id = ?1 AND to_id = u.id) OR (from_id = u.id AND to_id = ?1)) WHERE u.id <> ?1 ORDER BY m.id DESC", [Auth.user!({}).get("id")])
+
+# @Rpc
+# @Auth
+talk! : I64 => Val
+talk! = |other| Db.query!("SELECT * FROM (SELECT m.id, m.body, m.at, m.from_id = ?1 AS mine FROM messages m WHERE (m.from_id = ?1 AND m.to_id = ?2) OR (m.from_id = ?2 AND m.to_id = ?1) ORDER BY m.id DESC LIMIT 200) ORDER BY id", [Auth.user!({}).get("id"), Lyn.int(other)])
+
+# @Rpc
+# @Permission("forum.write")
+# @RateLimit(20, 60)
+send! : I64, Str => Val
+send! = |to, body| {
+    me = Auth.user!({}).get("id")
+    text = body.trim()
+    if text.is_empty() or text.count_utf8_bytes() > 2000 { return Lyn.throw!(422, "1 to 2000 characters, please.") }
+    if Lyn.int(to) == me or Db.one!("SELECT 1 FROM users WHERE id = ?", [Lyn.int(to)]).is_null() { return Lyn.throw!(422, "To whom?") }
+    _ = Db.insert!("INSERT INTO messages (from_id, to_id, body) VALUES (?, ?, ?)", [me, Lyn.int(to), Lyn.str(text)])
+    Notices.tell!(Lyn.int(to), "message", Lyn.null_val)
+    talk!(to)
+}

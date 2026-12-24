@@ -1,0 +1,103 @@
+# @Page("/")
+# @Auth
+Index! : Val => Html
+Index! = |_props| {
+    Lyn.page_title!("The week")
+    may = Auth.is_allowed!("roster.edit")
+    me = Auth.user!({})
+    departments = Db.query!("SELECT id, name, color FROM departments ORDER BY id", [])
+
+    week = State.live!("week", "roster", Roster.week!({}), "Roster.week")
+    form = State.use!("form", Lyn.null_val)
+    only = State.use!("only", 0)
+
+    people = week.get("people").keep_if(|u| only == 0 or u.get("department_id") == only)
+    free = week.get("shifts").keep_if(|s| s.get("user_id") == 0 and (only == 0 or s.get("department_id") == only))
+    warning = State.use!("warning", "")
+    said = State.use!("said", "")
+    put = |field, v| { $form = form.set(field, v) }
+    # what stands against a shift is said while one writes it
+    weigh = |field, v| {
+        $form = form.set(field, v)
+        $warning = Roster.check!(form.set(field, v))
+    }
+    fresh = |user, department, day| {
+        $warning = ""
+        $form = { id: 0, user_id: user, department_id: department, day: day, starts: "09:00", ends: "17:00", rest: 30, published: False, notes: "" }
+    }
+
+    <div class="page">
+        <header class="page-head">
+            <div class="week-nav">
+                <button type="button" class="btn btn-sm btn-ghost" onClick={|| { $week = Roster.turn!(-1) }}>← Before</button>
+                <h1 class="week-title">Week of {week.get("days").first().get("day")}</h1>
+                <button type="button" class="btn btn-sm btn-ghost" onClick={|| { $week = Roster.turn!(1) }}>Next →</button>
+                <button type="button" class="btn btn-sm btn-ghost" onClick={|| { $week = Roster.turn!(0) }}>This week</button>
+            </div>
+            <div class="head-actions">
+                {if may { <><a class="btn btn-ghost" href="/week.csv" data-reload>CSV</a><button type="button" class="btn btn-ghost" title="As drafts" onClick={|| { $week = Roster.copy!({}) }}>Copy the week before</button><button type="button" class="btn btn-ghost" title="Free shifts go to who has time" onClick={|| { _ = Pay.fill!({}); $said = "The free shifts find somebody in a moment. See Wages." }}>Fill</button><button type="button" class="btn btn-ghost" onClick={|| { $week = Roster.publish!({}) }}>Publish the week</button><button type="button" class="btn btn-primary" onClick={|| fresh(0, 1, week.get("days").first().get("day"))}>New shift</button></> } else { "" }}
+            </div>
+        </header>
+        {if said == "" { "" } else { <p class="alert alert-ok">{said}</p> }}
+        <section class="kpi-strip">
+            <div class="kpi-card"><div class="kpi-label">Shifts</div><div class="kpi-val">{week.get("shifts").len()}</div><div class="kpi-sub">{week.get("shifts").count_if(|s| !s.get("published").truthy())} not published</div></div>
+            <div class="kpi-card"><div class="kpi-label">Free</div><div class="kpi-val">{week.get("shifts").count_if(|s| s.get("user_id") == 0)}</div></div>
+            {if !week.get("cost").is_null() { <div class="kpi-card"><div class="kpi-label">Wages</div><div class="kpi-val">{Lyn.format_money(week.get("cost").to_i64(0))}</div></div> } else { "" }}
+        </section>
+        <div class="toolbar"><div class="dept-pills">
+            <button type="button" class={if only == 0 { "chip active" } else { "chip" }} onClick={|| { $only = 0 }}>All</button>
+            {departments.map(|d| <button type="button" class={if only == d.get("id") { "chip active" } else { "chip" }} onClick={|| { $only = d.get("id") }}>{d.get("name")}</button>)}
+        </div></div>
+        <div class="roster-wrap"><table class="roster-table">
+            <thead><tr><th class="col-emp">Who</th>{week.get("days").map(|d| <th class="col-day"><span class="day-dow">{d.get("name")}</span> {d.get("day")}</th>)}</tr></thead>
+            <tbody>
+                <tr class="open-row"><td class="emp-cell"><strong>Free shifts</strong></td>
+                    {week.get("days").map(|d| <td class="shift-cell">
+                        {free.keep_if(|s| s.get("day") == d.get("day")).map(|s| <div key={s.get("id")} class="shift-pill shift-open" style={"border-left-color: ${s.get("color").to_str()}"}>
+                            <span class="shift-time">{s.get("starts")}-{s.get("ends")}</span> {s.get("department")}
+                            {if may { <button type="button" class="mini-btn" onClick={|| { $form = s }}>Change</button> } else { "" }}
+                            {if !may and s.get("department_id") == me.get("department_id") { <button type="button" class="mini-claim" onClick={|| { $week = Roster.claim!(s.get("id")) }}>Take it</button> } else { "" }}
+                        </div>)}
+                    </td>)}
+                </tr>
+                {if may { <tr class="coverage-row"><td class="emp-cell"><strong>Who is missing</strong></td>{week.get("days").map_with_index(|_d, n| <td class="shift-cell">{week.get("gaps").keep_if(|g| g.get("n") == Val.from(n) and g.get("there") < g.get("people") and (only == 0 or g.get("id") == only)).map(|g| <div class="small text-warn">{g.get("name")} {g.get("there")}/{g.get("people")}</div>)}</td>)}</tr> } else { "" }}
+                {people.map(|u| <tr key={u.get("id")}>
+                    <td class="emp-cell"><div class="emp-top"><span class="dot" style={"background: ${u.get("color").to_str()}"}></span><strong>{u.get("name")}</strong></div>
+                        <div class="small muted">{u.get("title")}</div><div class={if u.get("hours") > u.get("max_hours") { "small text-danger" } else { "small" }}>{u.get("hours")} of {u.get("max_hours")} h</div></td>
+                    {week.get("days").map(|d| <td class="shift-cell">
+                        {week.get("leave").keep_if(|l| l.get("user_id") == u.get("id") and l.get("first") <= d.get("day") and l.get("last") >= d.get("day")).map(|_l| <div class="off-pill">Leave</div>)}
+                        {week.get("shifts").keep_if(|s| s.get("user_id") == u.get("id") and s.get("day") == d.get("day")).map(|s|
+                            <div key={s.get("id")} class={if s.get("published").truthy() { "shift-pill" } else { "shift-pill shift-draft" }} style={"border-left-color: ${s.get("color").to_str()}"} title={s.get("notes")} onClick={|| { if may { $form = s; $warning = "" } }}>
+                                <span class="shift-time">{s.get("starts")}-{s.get("ends")}</span>{if s.get("published").truthy() { "" } else { " draft" }}
+                                {if !may and u.get("id") == me.get("id") { <a class="mini-btn" href={"/swaps?shift=${s.get("id").to_str()}"}>Swap</a> } else { "" }}
+                            </div>)}
+                        {if may { <button type="button" class="cell-add" title="Add a shift" onClick={|| fresh(u.get("id"), u.get("department_id"), d.get("day"))}>+</button> } else { "" }}
+                    </td>)}
+                </tr>)}
+            </tbody>
+        </table></div>
+
+        {if form.truthy() {
+            <div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true" aria-label="A shift" onKeyDown={|e| { if e.key == "Escape" { $form = Lyn.null_val } }}>
+                <div class="modal-head"><h2>{if form.get("id") == 0 { "New shift" } else { "Change the shift" }}</h2><button type="button" class="btn btn-sm btn-ghost" onClick={|| { $form = Lyn.null_val }}>×</button></div>
+                <form class="stack" onSubmit={|e| { e.preventDefault(); $week = Roster.save!(form); $form = Lyn.null_val }}>
+                    <div class="form-grid">
+                        <label class="field"><span>Who</span><select value={form.get("user_id")} onChange={|e| weigh("user_id", int(e.target.value))}><option value="0">nobody yet</option>{week.get("people").map(|u| <option value={u.get("id")}>{u.get("name")}</option>)}</select></label>
+                        <label class="field"><span>Department</span><select value={form.get("department_id")} onChange={|e| put("department_id", int(e.target.value))}>{departments.map(|d| <option value={d.get("id")}>{d.get("name")}</option>)}</select></label>
+                        <label class="field"><span>Day</span><input type="date" value={form.get("day")} onInput={|e| weigh("day", e.target.value)} required /></label>
+                        <label class="field"><span>Rest, minutes</span><input type="number" min="0" max="180" value={form.get("rest")} onInput={|e| weigh("rest", int(e.target.value))} /></label>
+                        <label class="field"><span>From</span><input type="time" value={form.get("starts")} onInput={|e| weigh("starts", e.target.value)} required /></label>
+                        <label class="field"><span>To</span><input type="time" value={form.get("ends")} onInput={|e| weigh("ends", e.target.value)} required /></label>
+                    </div>
+                    <label class="field"><span>Notes</span><input value={form.get("notes")} onInput={|e| put("notes", e.target.value)} /></label>
+                    <label><input type="checkbox" checked={form.get("published")} onChange={|e| put("published", e.target.checked)} /> Everybody sees it</label>
+                    {if warning == "" { "" } else { <p class="alert alert-warn" role="status">{warning}</p> }}
+                    <div class="modal-foot">
+                        {if form.get("id") != 0 { <button type="button" class="btn btn-danger" onClick={|| { if confirm("Delete this shift?") { $week = Roster.remove!(form.get("id")); $form = Lyn.null_val } }}>Delete</button> } else { "" }}
+                        <button type="submit" class="btn btn-primary">Save</button>
+                    </div>
+                </form>
+            </div></div>
+        } else { "" }}
+    </div>
+}

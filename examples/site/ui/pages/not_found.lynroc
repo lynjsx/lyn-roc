@@ -1,0 +1,9 @@
+# @NotFound
+NotFound! : Val => Html
+NotFound! = |_props| {
+    Lyn.page_title!("Not found")
+    <section>
+        <h1>Not found</h1>
+        <p>That page does not exist. <a href="/">Return home</a>.</p>
+    </section>
+}

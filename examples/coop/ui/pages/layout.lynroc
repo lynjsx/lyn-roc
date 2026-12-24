@@ -1,0 +1,51 @@
+# @Layout
+Layout! : Val => Html
+Layout! = |props| {
+    Lyn.page_stylesheet!("/style.css")
+    user = Auth.user!({})
+    path = Http.req!({}).get("path").to_str()
+    if user.is_null() { return <main class="auth-page">{props.get("children")}</main> }
+    link! = |to, name, permission| if Auth.is_allowed!(permission) { <a href={to} class={if path == to { "nav-link active" } else { "nav-link" }}>{name}</a> } else { "" }
+    <div class="layout">
+        <aside class="sidebar">
+            <div class="brand"><span class="brand-mark">CO</span><div><div class="brand-title">Coop</div><div class="brand-sub">An example of Lyn Roc</div></div></div>
+            <nav class="nav-list">
+                {link!("/", "My accounts", "coop.member")}{link!("/statement", "Statement", "coop.member")}{link!("/loans", "Loans", "coop.member")}{link!("/shop", "Shop", "coop.member")}{link!("/raffles", "Raffles", "coop.member")}{link!("/votes", "Votes", "coop.member")}{link!("/board", "Board", "coop.member")}{link!("/team", "Who works here", "coop.member")}
+                {link!("/desk", "Cash desk", "cash.desk")}{link!("/petty", "Petty cash", "petty.see|petty.run")}{link!("/requests", "Requests", "loans.decide")}{link!("/terms", "Terms of loans", "loans.terms")}{link!("/members", "New members", "members.admit")}
+            </nav>
+            <div class="sidebar-footer"><div class="user-chip"><div class="user-chip-name">{user.get("name")}</div><div class="user-chip-role">{user.get("role")}</div></div><SignOut /></div>
+        </aside>
+        <main class="main-col">{props.get("children")}</main>
+    </div>
+}
+
+SignOut! : Val => Html
+SignOut! = |_props| <button type="button" class="btn btn-sm" onClick={|| { Accounts.sign_out!({}); navigate("/login", { reload: True }) }}>Sign out</button>
+
+Head! : Val => Html
+Head! = |props| <header class="topbar"><div><h1>{props.get("title")}</h1><div class="topbar-sub">{props.get("about")}</div></div></header>
+
+# @NotFound
+NotFound! : Val => Html
+NotFound! = |_props| <div class="content"><h1>There is no such page</h1><p><a href="/">To the accounts</a></p></div>
+
+# @Page("/login")
+Login! : Val => Html
+Login! = |_props| {
+    Lyn.page_title!("Sign in")
+    if !Auth.user!({}).is_null() { Http.redirect!("/") }
+    join = State.use!("join", False)
+    name = State.use!("name", "")
+    email = State.use!("email", "maya@coop.example")
+    password = State.use!("password", "")
+    <div class="auth-card">
+        <h1>{if join.truthy() { "Join the coop" } else { "Coop" }}</h1>
+        <form onSubmit={|e| { e.preventDefault(); _ = if join.truthy() { Accounts.apply!(name, email, password) } else { Accounts.sign_in!(email, password) }; navigate("/", { reload: True }) }}>
+            {if join.truthy() { <label class="field"><span>Name</span><input name="name" value={name} onInput={|e| { $name = e.target.value }} required /></label> } else { "" }}
+            <label class="field"><span>Email</span><input type="email" value={email} onInput={|e| { $email = e.target.value }} required /></label>
+            <label class="field"><span>Password</span><input type="password" value={password} onInput={|e| { $password = e.target.value }} required /></label>
+            <div class="row-actions"><button type="submit" class="btn btn-primary">{if join.truthy() { "Apply" } else { "Sign in" }}</button><button type="button" class="btn" onClick={|| { $join = !join.truthy(); $email = "" }}>{if join.truthy() { "I have an account" } else { "Join" }}</button></div>
+        </form>
+        <p class="muted">Maya leads, Omar has the cash desk, Lina decides about loans, Ramon and Dina sit in the board, Carla and Ben are members, Nico waits: {"<first name>@coop.example"}. The password is DEMO_PASSWORD of .env, or it stands in the log of the server.</p>
+    </div>
+}

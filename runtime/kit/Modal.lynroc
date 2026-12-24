@@ -1,0 +1,15 @@
+# A button that opens a dialog: <Modal label="Terms" title="Terms of sale" text="Goods can be returned ..." />
+Modal! : Val => Html
+Modal! = |props| {
+    open = State.use!("open", False)
+    <div class="modal-wrap">
+        <button type="button" class="btn" onClick={|| { $open = True }}>{Lyn.get_str(props, "label", "Open")}</button>
+        {if open.truthy() {
+            <div class="modal" role="dialog" aria-modal="true" aria-label={props.get("title")} onKeyDown={|e| { if e.key == "Escape" { $open = False } }}>
+                <h3>{props.get("title")}</h3>
+                <p>{props.get("text")}</p>
+                <button type="button" class="btn btn-primary" autofocus onClick={|| { $open = False }}>Close</button>
+            </div>
+        } else { "" }}
+    </div>
+}

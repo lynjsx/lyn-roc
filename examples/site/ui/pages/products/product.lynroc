@@ -1,0 +1,30 @@
+import Catalog
+
+# @Page("/products/{sku}")
+Product! : Val => Html
+Product! = |_props| {
+    match Catalog.find(Http.param!("sku")) {
+        Err(_) => {
+            Http.set_status!(404)
+            Lyn.page_title!("Product not found")
+            <section><h1>Product not found</h1><p><a href="/products">Back to products</a></p></section>
+        }
+        Ok(p) => {
+            Lyn.page_title!(p.name)
+            <section>
+                <h1>{p.name}</h1>
+                <p>{p.about}</p>
+                <p><strong>{Catalog.money(p.price)}</strong></p>
+                <AddToCart />
+                <p><a href="/products">All products</a></p>
+            </section>
+        }
+    }
+}
+
+AddToCart! : Val => Html
+AddToCart! = |_props| {
+    cart = State.context!("cart", "cart", 0)
+    added = State.use!("added", 0)
+    <button type="button" onClick={|| { $added = added + 1; $cart = cart + 1 }}>Add to cart ({added})</button>
+}

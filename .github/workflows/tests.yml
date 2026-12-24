@@ -1,0 +1,67 @@
+# Builds Lyn Roc and runs its tests on Linux and macOS. Roc is one exact build: another version may not compile platform/.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ROC_VERSION: "0.1.0"
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            what: test
+            roc: linux_x86_64
+            sha256: 40f3e43f762dbf18597201739a6f645badcd05edbf9ea353805c5453a9336cfd
+          - os: ubuntu-24.04
+            what: SAN=1 test
+            roc: linux_x86_64
+            sha256: 40f3e43f762dbf18597201739a6f645badcd05edbf9ea353805c5453a9336cfd
+          - os: ubuntu-24.04
+            what: coverage
+            roc: linux_x86_64
+            sha256: 40f3e43f762dbf18597201739a6f645badcd05edbf9ea353805c5453a9336cfd
+          - os: macos-15
+            what: test
+            roc: macos_apple_silicon
+            sha256: 6143ed7eb2b5bebaefa6c4b48f97dede0e97644d4fde076b6258076cbecfc504
+    name: ${{ matrix.os }}, make ${{ matrix.what }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: SQLite and clang
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev sqlite3 clang llvm
+      - name: Roc
+        env:
+          NAME: roc-${{ matrix.roc }}-0.1.0
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o roc.tar.gz "https://github.com/roc-lang/roc/releases/download/$ROC_VERSION/$NAME.tar.gz"
+          echo "$SHA256  roc.tar.gz" | shasum -a 256 -c -
+          mkdir roc && tar -xzf roc.tar.gz -C roc --strip-components 1
+          echo "$RUNNER_TEMP/roc" >> "$GITHUB_PATH"
+      - run: roc version
+      - run: npm ci --ignore-scripts
+      - run: make CC=clang ${{ matrix.what }}
+      - run: make CC=clang check-demos

@@ -1,0 +1,68 @@
+# @Page("/petty")
+# @Permission("petty.see|petty.run")
+Petty! : Val => Html
+Petty! = |_props| {
+    Lyn.page_title!("Petty cash")
+    pays = Auth.is_allowed!("petty.run")
+    fills = Auth.is_allowed!("board.vote")
+    petty = State.use!("petty", Office.petty!({}))
+    form = State.use!("form", Lyn.obj([("amount", Lyn.str("")), ("kind", Lyn.str("Office")), ("payee", Lyn.str("")), ("purpose", Lyn.str(""))]))
+    fill = State.use!("fill", "")
+    <><Head title="Petty cash" about="Small sums out of the box; the board fills it up" /><div class="content">
+        <div class="stat-card"><div class="stat-label">In the box</div><div class="stat-value">{Lyn.format_money(petty.get("cents").to_i64(0))}</div></div>
+        {if pays { <section class="card"><h2 class="card-title">A voucher</h2><form id="voucher" onSubmit={|e| { e.preventDefault(); $petty = Office.petty_out!(form); $form = Lyn.merge(form, Lyn.obj([("amount", Lyn.str("")), ("payee", Lyn.str("")), ("purpose", Lyn.str(""))])) }}><div class="form-grid">
+            <label class="field"><span>Amount</span><input name="amount" type="number" min="0.01" step="0.01" value={form.get("amount")} onInput={|e| { $form = Lyn.set(form, "amount", e.target.value) }} required /></label>
+            <label class="field"><span>Kind of cost</span><select name="kind" value={form.get("kind")} onChange={|e| { $form = Lyn.set(form, "kind", e.target.value) }}>{["Office", "Transport", "Repairs", "Meetings", "Other"].map(|k| <option value={k}>{k}</option>)}</select></label>
+            <label class="field"><span>Paid to</span><input name="payee" maxlength="100" value={form.get("payee")} onInput={|e| { $form = Lyn.set(form, "payee", e.target.value) }} required /></label>
+            <label class="field"><span>For what</span><input name="purpose" maxlength="200" value={form.get("purpose")} onInput={|e| { $form = Lyn.set(form, "purpose", e.target.value) }} required /></label>
+        </div><button type="submit" class="btn btn-primary">Pay out</button></form></section> } else { "" }}
+        {if fills { <section class="card"><form id="fill" class="row-actions" onSubmit={|e| { e.preventDefault(); $petty = Office.petty_in!(fill); $fill = "" }}><input type="number" min="0.01" step="0.01" aria-label="Amount" value={fill} onInput={|e| { $fill = e.target.value }} required /><button type="submit" class="btn">Fill up</button></form></section> } else { "" }}
+        <section class="card"><div class="table-wrap"><table><thead><tr><th>When</th><th>Kind</th><th>Paid to</th><th>For what</th><th>By</th><th class="num">Amount</th></tr></thead>
+            <tbody>{petty.get("rows").map(|r| <tr key={r.get("id")}><td>{r.get("at")}</td><td>{r.get("kind")}</td><td>{r.get("payee")}</td><td>{r.get("purpose")}</td><td>{r.get("by")}</td><td class="num">{Lyn.format_money(r.get("cents").to_i64(0))}</td></tr>)}</tbody></table></div></section>
+    </div></>
+}
+
+# @Page("/board")
+# @Permission("coop.member")
+Board! : Val => Html
+Board! = |_props| {
+    Lyn.page_title!("Board")
+    votes = Auth.is_allowed!("board.vote")
+    motions = State.use!("motions", Office.motions!({}))
+    loans = State.use!("loans", if votes { Loans.for_board!({}) } else { Lyn.arr([]) })
+    title = State.use!("title", "")
+    about = State.use!("about", "")
+    <><Head title="Board" about="What the board decides, by more than half of its votes" /><div class="content">
+        {loans.map(|l| <section key={l.get("id")} class="card board-loan">
+            <div class="card-header"><h2 class="card-title">Loan of {Lyn.format_money(l.get("cents").to_i64(0))} for {l.get("name")}</h2><span class="badge">{l.get("yes")} yes, {l.get("no")} no</span></div>
+            <p>{l.get("purpose")}: {l.get("product")}, {l.get("months")} times {Lyn.format_money(l.get("monthly").to_i64(0))}</p>
+            {if l.get("own").truthy() { <p class="muted">Your own: the others vote.</p> } else { <div class="row-actions"><button type="button" class="btn btn-sm btn-primary" onClick={|| { $loans = Loans.vote!(l.get("id"), True) }}>Yes</button><button type="button" class="btn btn-sm" onClick={|| { $loans = Loans.vote!(l.get("id"), False) }}>No</button></div> }}
+        </section>)}
+        {motions.map(|m| <section key={m.get("id")} class="card motion">
+            <div class="card-header"><h2 class="card-title">{m.get("title")}</h2><span class="badge">{m.get("status")}</span></div>
+            <p>{m.get("about")}</p><p class="muted">{m.get("by")}, {m.get("at")}. {m.get("yes")} yes, {m.get("no")} no.{if m.get("mine").is_null() { "" } else if m.get("mine").truthy() { " You said yes." } else { " You said no." }}</p>
+            {if votes and m.get("status") == "open" { <div class="row-actions"><button type="button" class="btn btn-sm btn-primary" onClick={|| { $motions = Office.vote!(m.get("id"), True) }}>Yes</button><button type="button" class="btn btn-sm" onClick={|| { $motions = Office.vote!(m.get("id"), False) }}>No</button></div> } else { "" }}
+        </section>)}
+        {if votes { <section class="card"><h2 class="card-title">Propose something</h2><form id="propose" onSubmit={|e| { e.preventDefault(); $motions = Office.propose!(title, about); $title = ""; $about = "" }}>
+            <label class="field"><span>Title</span><input maxlength="150" value={title} onInput={|e| { $title = e.target.value }} required /></label>
+            <label class="field"><span>What it is about</span><textarea maxlength="2000" rows="3" value={about} onInput={|e| { $about = e.target.value }} required></textarea></label>
+            <button type="submit" class="btn btn-primary">Propose</button></form></section> } else { "" }}
+    </div></>
+}
+
+# @Page("/team")
+# @Permission("coop.member")
+Team! : Val => Html
+Team! = |_props| {
+    Lyn.page_title!("Who works here")
+    pays = Auth.is_allowed!("staff.pay")
+    me = Auth.user!({}).get("id")
+    staff = State.use!("staff", Office.staff!({}))
+    <><Head title="Who works here" about="What somebody earns is for that person and the chair" /><div class="content"><section class="card"><div class="table-wrap"><table>
+        <thead><tr><th>Name</th><th>Job</th><th>Department</th><th class="num">A month</th></tr></thead>
+        <tbody>{staff.map(|s| <tr key={s.get("id")}><td>{s.get("name")}</td><td>{s.get("job")}</td><td>{s.get("department")}</td><td class="num">{if s.get("salary").is_null() { "" } else { Lyn.format_money(s.get("salary").to_i64(0)) }}{if pays and s.get("id") != me { <button type="button" class="btn btn-sm" onClick={|| {
+            sum = prompt("A month for ${s.get("name").to_str()}", "")
+            if !sum.is_null() { $staff = Office.set_salary!(s.get("id"), sum) }
+        }}>Change</button> } else { "" }}</td></tr>)}</tbody>
+    </table></div></section></div></>
+}

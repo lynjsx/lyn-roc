@@ -1,0 +1,157 @@
+# @Page("/")
+# @Auth
+Index! : Val => Html
+Index! = |props| {
+    code = Lyn.get_str(props, "project", "")
+    if code != "" { Board.choose!(code) }
+    project = Board.project!({})
+    Lyn.page_title!("${project.get("name").to_str()} - board")
+    may_edit = Auth.is_allowed!("tasks.edit")
+    may_delete = Auth.is_allowed!("tasks.delete")
+    may_limit = Auth.is_allowed!("columns.edit")
+    me = Auth.user!({}).get("id")
+    people = Db.query!("SELECT id, name FROM users ORDER BY name", [])
+    sprints = Db.query!("SELECT id, name FROM sprints WHERE project_id = ? ORDER BY starts", [project.get("id")])
+
+    first = Board.load!({})
+    # A task has an address: /?task=5
+    asked = Lyn.at(Lyn.arr(first.get("tasks").keep_if(|t| t.get("id").to_str() == Lyn.get_str(props, "task", ""))), 0)
+    board = State.live!("board", "board", first, "Board.load")
+    search = State.use!("search", "")
+    drag = State.use!("drag", 0)
+    over = State.use!("over", 0)
+    adding = State.use!("adding", 0)
+    draft = State.use!("draft", "")
+    form = State.use!("form", asked)
+    more = State.use!("more", if asked.is_null() { Lyn.obj([]) } else { Board.details!(asked.get("id").to_i64(0)) })
+    words = State.use!("words", "")
+    item = State.use!("item", "")
+    priority = State.use!("priority", "")
+    sprint = State.use!("sprint", 0)
+    only_mine = State.use!("only_mine", False)
+    column = State.use!("column", Lyn.null_val)
+
+    found = board.get("tasks").keep_if(|t| (priority == "" or t.get("priority") == priority) and (sprint == 0 or t.get("sprint_id") == sprint) and (!only_mine.truthy() or t.get("assignee_id") == me) and (search == "" or "${t.get("title").to_str()} ${t.get("code").to_str()} ${t.get("who").to_str()} ${t.get("labels").to_str()}".with_ascii_lowercased().contains(search.to_str().with_ascii_lowercased())))
+    open_points = board.get("tasks").count_if(|t| !board.get("columns").any(|c| c.get("id") == t.get("column_id") and c.get("is_done").truthy()))
+    move = |id, column, before| {
+        $drag = 0
+        $over = 0
+        if id != 0 and id != before { $board = Board.move!(id, column, before) }
+    }
+    show = |t| {
+        $form = t
+        $more = Board.details!(t.get("id"))
+        $words = ""
+        $item = ""
+    }
+    put = |field, v| { $form = form.set(field, v) }
+
+    <div class="page">
+        <header class="page-head">
+            <div><h1>{project.get("name")}</h1><p class="muted">{board.get("tasks").len()} tasks, {open_points} open</p></div>
+            <div class="head-actions">{if may_limit { <button type="button" class="btn btn-ghost" onClick={|| { $column = Lyn.obj([("id", Lyn.int(0)), ("name", Lyn.str("")), ("color", Lyn.str("#3b82f6")), ("wip", Lyn.int(0))]) }}>New column</button> } else { "" }}<a class="btn btn-ghost" href="/tasks.csv" data-reload>CSV</a></div>
+        </header>
+        <div class="toolbar"><input type="search" class="search-input" placeholder="Search" value={search} onInput={|e| { $search = e.target.value }} />
+            <div class="filter-group">{["", "urgent", "high", "medium", "low"].map(|x| <button type="button" class={if priority == x { "chip active" } else { "chip" }} onClick={|| { $priority = x }}>{if x == "" { "all" } else { x }}</button>)}
+                <button type="button" class={if only_mine.truthy() { "chip active" } else { "chip" }} onClick={|| { $only_mine = !only_mine.truthy() }}>mine</button>
+                <select class="compact-select" aria-label="Sprint" value={sprint} onChange={|e| { $sprint = int(e.target.value) }}><option value={0}>every sprint</option>{sprints.map(|s| <option value={s.get("id")}>{s.get("name")}</option>)}</select></div></div>
+        <section class="kanban-board">
+            {board.get("columns").map_with_index(|c, i|
+                <div key={c.get("id")} class={if over == c.get("id") { "kanban-col drop-target" } else { "kanban-col" }}
+                    onDragOver={|e| { if may_edit { e.preventDefault(); $over = c.get("id") } }}
+                    onDrop={|e| { e.preventDefault(); move(drag, c.get("id"), 0) }}>
+                    <div class="col-head">
+                        <div class="row-gap">
+                            <span class="dot" style={"background: ${c.get("color").to_str()}"}></span>
+                            <h2 class="col-title">{c.get("name")}</h2>
+                            <span class={if c.get("wip") > 0 and Val.from(found.count_if(|t| t.get("column_id") == c.get("id"))) > c.get("wip") { "col-count wip-warn" } else { "col-count" }}>{found.count_if(|t| t.get("column_id") == c.get("id"))}{if c.get("wip") > 0 { "/${c.get("wip").to_str()}" } else { "" }}</span>
+                        </div>
+                        {if may_limit { <button type="button" class="icon-btn" title="Change this column" onClick={|| { $column = c }}>#</button> } else { "" }}
+                        {if may_edit { <button type="button" class="icon-btn" title="Add a task" onClick={|| { $adding = c.get("id"); $draft = "" }}>+</button> } else { "" }}
+                    </div>
+                    {if adding == c.get("id") {
+                        <form class="quick-form" onSubmit={|e| { e.preventDefault(); $board = Board.add!(c.get("id"), draft); $adding = 0 }}>
+                            <input class="quick-input" placeholder="Title" value={draft} onInput={|e| { $draft = e.target.value }} autofocus />
+                            <button class="btn btn-sm btn-primary">Add</button>
+                        </form>
+                    } else { "" }}
+                    <div class="col-cards">
+                        {found.keep_if(|t| t.get("column_id") == c.get("id")).map(|t|
+                            <article key={t.get("id")} draggable={if may_edit { "true" } else { "false" }} class={"task-card prio-border-${t.get("priority").to_str()}"}
+                                onDragStart={|e| { $drag = t.get("id"); e.dataTransfer.setData("text/plain", t.get("code")) }}
+                                onDrop={|e| { e.preventDefault(); e.stopPropagation(); move(drag, c.get("id"), t.get("id")) }}
+                                onClick={|| show(t)}>
+                                <div class="card-top"><span class="task-code">{t.get("code")}</span><span class={"type-pill type-${t.get("kind").to_str()}"}>{t.get("kind")}</span><span class="pts-pill">{t.get("points")}</span></div>
+                                <h3 class="card-title">{t.get("title")}</h3>
+                                {if t.get("labels") == "" { "" } else { <div class="label-row">{t.get("tags").map(|l| <span class="label-chip">{l}</span>)}</div> }}
+                                <div class="card-foot">
+                                    <span class={if t.get("late").truthy() and !c.get("is_done").truthy() { "meta-tag meta-overdue" } else { "meta-tag" }}>{t.get("due")}</span>
+                                    {if t.get("comments") > 0 { <span class="meta-tag">{t.get("comments")} comments</span> } else { "" }}
+                                    {if t.get("checks") > 0 { <span class={if t.get("checks") == t.get("checked") { "meta-tag meta-done" } else { "meta-tag" }}>{t.get("checked")}/{t.get("checks")} done</span> } else { "" }}
+                                    {if t.get("files") > 0 { <span class="meta-tag">{t.get("files")} files</span> } else { "" }}
+                                    {if may_edit and i > 0 { <button type="button" class="move-btn" title="One column back" onClick={|e| { e.stopPropagation(); move(t.get("id"), board.get("columns").at(i - 1).get("id"), 0) }}>←</button> } else { "" }}
+                                    {if may_edit and i + 1 < board.get("columns").len() { <button type="button" class="move-btn" title="One column on" onClick={|e| { e.stopPropagation(); move(t.get("id"), board.get("columns").at(i + 1).get("id"), 0) }}>→</button> } else { "" }}
+                                    <span class="mini-avatar" style={"background: ${if t.get("who_color").truthy() { t.get("who_color").to_str() } else { "#64748b" }}"} title={t.get("who")}>{if t.get("who").truthy() { t.get("who") } else { "nobody" }}</span>
+                                </div>
+                            </article>)}
+                    </div>
+                </div>)}
+        </section>
+
+        {if form.truthy() {
+            <div class="drawer-backdrop" onClick={|| { $form = Lyn.null_val }}>
+                <div class="drawer-panel" role="dialog" aria-modal="true" aria-label={form.get("code")} onClick={|e| { e.stopPropagation() }} onKeyDown={|e| { if e.key == "Escape" { $form = Lyn.null_val } }}>
+                    <div class="drawer-head"><h2>{form.get("code")}</h2><button type="button" class="icon-btn" title="Close" onClick={|| { $form = Lyn.null_val }}>×</button></div>
+                    <div class="drawer-body">
+                        <form class="stack" onSubmit={|e| { e.preventDefault(); $board = Board.save!(form.get("id"), form); $form = Lyn.null_val }}>
+                            <label class="field"><span>Title</span><input value={form.get("title")} disabled={!may_edit} onInput={|e| put("title", e.target.value)} required /></label>
+                            <label class="field"><span>Description</span><textarea rows="3" value={form.get("about")} disabled={!may_edit} onInput={|e| put("about", e.target.value)}></textarea></label>
+                            <div class="form-grid-3">
+                                <label class="field"><span>Priority</span><select value={form.get("priority")} disabled={!may_edit} onChange={|e| put("priority", e.target.value)}>{["urgent", "high", "medium", "low"].map(|x| <option value={x}>{x}</option>)}</select></label>
+                                <label class="field"><span>Type</span><select value={form.get("kind")} disabled={!may_edit} onChange={|e| put("kind", e.target.value)}>{["feature", "bug", "chore", "spike"].map(|x| <option value={x}>{x}</option>)}</select></label>
+                                <label class="field"><span>Points</span><input type="number" min="0" max="40" value={form.get("points")} disabled={!may_edit} onInput={|e| put("points", int(e.target.value))} /></label>
+                            </div>
+                            <div class="form-grid-3">
+                                <label class="field"><span>Who</span><select value={form.get("assignee_id")} disabled={!may_edit} onChange={|e| put("assignee_id", int(e.target.value))}><option value="0">nobody</option>{people.map(|p| <option value={p.get("id")}>{p.get("name")}</option>)}</select></label>
+                                <label class="field"><span>Sprint</span><select value={form.get("sprint_id")} disabled={!may_edit} onChange={|e| put("sprint_id", int(e.target.value))}><option value="0">none</option>{sprints.map(|s| <option value={s.get("id")}>{s.get("name")}</option>)}</select></label>
+                                <label class="field"><span>Due</span><input type="date" value={form.get("due")} disabled={!may_edit} onInput={|e| put("due", e.target.value)} /></label>
+                            </div>
+                            <label class="field"><span>Labels</span><input placeholder="with commas between" value={form.get("labels")} disabled={!may_edit} onInput={|e| put("labels", e.target.value)} /></label>
+                            <div class="row-between">
+                                {if may_delete { <button type="button" class="btn btn-sm btn-danger" onClick={|| { if confirm("Delete this task?") { $board = Board.remove!(form.get("id")); $form = Lyn.null_val } }}>Delete</button> } else { "" }}
+                                {if may_edit { <button type="submit" class="btn btn-primary">Save</button> } else { "" }}
+                            </div>
+                        </form>
+                        <h3>To do</h3>
+                        <div class="checklist">{more.get("checks").map(|k| <label key={k.get("id")} class={if k.get("done").truthy() { "check-row done" } else { "check-row" }}><input type="checkbox" checked={k.get("done").truthy()} disabled={!may_edit} onChange={|| { $more = Board.tick!(form.get("id"), k.get("id")) }} /><span>{k.get("text")}</span></label>)}</div>
+                        {if may_edit { <form class="inline-form new-check" onSubmit={|e| { e.preventDefault(); $more = Board.check!(form.get("id"), item); $item = "" }}><input placeholder="One more thing" value={item} onInput={|e| { $item = e.target.value }} /><button class="btn btn-sm">Add</button></form> } else { "" }}
+                        <h3>Files</h3>
+                        <div class="att-list">{more.get("files").map(|f| <a key={f.get("id")} class="att-item" href={"/files/${f.get("id").to_str()}"} data-reload><span>{f.get("name")}</span><span class="small muted">{f.get("size").to_i64(0) // 1000 + 1} kB, {f.get("by")}</span></a>)}</div>
+                        {if may_edit { <form class="inline-form new-file" method="post" enctype="multipart/form-data" action={"/tasks/${form.get("id").to_str()}/files"} data-reload><input type="file" name="file" aria-label="A file" required /><button class="btn btn-sm">Upload</button></form> } else { "" }}
+                        <h3>Comments</h3>
+                        {more.get("comments").map(|m| <div key={m.get("id")} class="comment-card"><strong>{m.get("name")}</strong> <span class="small muted">{m.get("at")}</span><p>{m.get("body")}</p></div>)}
+                        {if may_edit {
+                            <form class="inline-form new-comment" onSubmit={|e| { e.preventDefault(); $more = Board.comment!(form.get("id"), words); $words = "" }}>
+                                <input placeholder="Write a comment" value={words} onInput={|e| { $words = e.target.value }} /><button class="btn btn-sm btn-primary">Send</button>
+                            </form>
+                        } else { "" }}
+                    </div>
+                </div>
+            </div>
+        } else { "" }}
+
+        {if column.truthy() {
+            <div class="modal-backdrop" onClick={|| { $column = Lyn.null_val }}><div class="modal-card" role="dialog" aria-modal="true" aria-label="Column" onClick={|e| { e.stopPropagation() }}>
+                <div class="modal-head"><h2>{if column.get("id") == 0 { "New column" } else { "Change the column" }}</h2><button type="button" class="icon-btn" title="Close" onClick={|| { $column = Lyn.null_val }}>×</button></div>
+                <form class="stack" onSubmit={|e| { e.preventDefault(); $board = Board.column!(column.get("id"), column); $column = Lyn.null_val }}>
+                    <label class="field"><span>Name</span><input name="name" maxlength="40" value={column.get("name")} onInput={|e| { $column = column.set("name", e.target.value) }} required /></label>
+                    <div class="form-grid-2">
+                        <label class="field"><span>Colour</span><select name="color" value={column.get("color")} onChange={|e| { $column = column.set("color", e.target.value) }}><option value="#64748b">grey</option><option value="#3b82f6">blue</option><option value="#f59e0b">orange</option><option value="#8b5cf6">violet</option><option value="#10b981">green</option><option value="#ec4899">pink</option></select></label>
+                        <label class="field"><span>At most (0 is no limit)</span><input name="wip" type="number" min="0" max="50" value={column.get("wip")} onInput={|e| { $column = column.set("wip", int(e.target.value)) }} /></label>
+                    </div>
+                    <div class="row-between">{if column.get("id") == 0 { <span></span> } else { <button type="button" class="btn btn-sm btn-danger" onClick={|| { if confirm("Delete this column?") { $board = Board.drop_column!(column.get("id")); $column = Lyn.null_val } }}>Delete</button> }}<button type="submit" class="btn btn-primary">Save</button></div>
+                </form>
+            </div></div>
+        } else { "" }}
+    </div>
+}

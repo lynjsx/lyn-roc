@@ -1,0 +1,115 @@
+# @Page("/sprints")
+# @Auth
+Sprints! : Val => Html
+Sprints! = |_props| {
+    Lyn.page_title!("Sprints")
+    may = Auth.is_allowed!("sprints.edit")
+    may_edit = Auth.is_allowed!("tasks.edit")
+    may_share = Auth.is_allowed!("tasks.assign")
+    today = Lyn.today!({})
+    plan = State.live!("plan", "board", Plan.load!({}), "Plan.load")
+    drag = State.use!("drag", 0)
+    form = State.use!("form", Lyn.null_val)
+    said = State.use!("said", "")
+    put = |sprint_id| {
+        id = drag
+        $drag = 0
+        if id != 0 { $plan = Plan.put!(id, sprint_id) }
+    }
+    <div class="page">
+        <header class="page-head"><h1>Sprints of {Board.project!({}).get("name")}</h1><div class="head-actions">
+            {if may_share { <button type="button" class="btn btn-ghost" title="The open tasks of the active sprint that nobody has go to who has the most room" onClick={|| { _ = Reports.share_out!({}); $said = "The tasks are shared out in a moment. See Insights." }}>Share out</button> } else { "" }}
+            {if may { <button type="button" class="btn btn-primary" onClick={|| { $form = Lyn.obj([("name", Lyn.str("")), ("goal", Lyn.str("")), ("starts", Lyn.str(today)), ("ends", Lyn.str(""))]) }}>New sprint</button> } else { "" }}
+        </div></header>
+        {if said == "" { "" } else { <p class="alert alert-ok">{said}</p> }}
+        <div class="sprint-stack">
+            {plan.get("sprints").map(|s|
+                <section key={s.get("id")} class="panel sprint" onDragOver={|e| { if may_edit and s.get("status") != "completed" { e.preventDefault() } }} onDrop={|e| { e.preventDefault(); put(s.get("id")) }}>
+                    <div class="row-between">
+                        <div><h2>{s.get("name")} <span class={"pill pill-${s.get("status").to_str()}"}>{s.get("status")}</span></h2><p class="small muted">{s.get("starts")} to {s.get("ends")}. {s.get("goal")}</p></div>
+                        <div class="row-gap">
+                            <strong>{s.get("done")}/{s.get("points")} points</strong>
+                            {if may and s.get("status") == "planned" { <button type="button" class="btn btn-sm btn-primary" onClick={|| { $plan = Plan.turn!(s.get("id"), "active") }}>Start</button> } else { "" }}
+                            {if may and s.get("status") == "active" { <button type="button" class="btn btn-sm btn-ghost" onClick={|| { if confirm("End it? What isn't done goes on in the next sprint.") { $plan = Plan.turn!(s.get("id"), "completed") } }}>End</button> } else { "" }}
+                        </div>
+                    </div>
+                    <progress max={if s.get("points") > 0 { s.get("points") } else { 1 }} value={s.get("done")}></progress>
+                    <div class="sprint-rows">{plan.get("tasks").keep_if(|t| t.get("sprint_id") == s.get("id")).map(|t|
+                        <div key={t.get("id")} class={if t.get("is_done").truthy() { "sprint-row row-done" } else { "sprint-row" }} draggable={if may_edit and s.get("status") != "completed" { "true" } else { "false" }} onDragStart={|e| { $drag = t.get("id"); e.dataTransfer.setData("text/plain", t.get("code")) }}>
+                            <div class="row-gap"><span class={"prio-dot prio-${t.get("priority").to_str()}"}></span><span class="task-code">{t.get("code")}</span><a href={"/?task=${t.get("id").to_str()}"}>{t.get("title")}</a></div>
+                            <div class="row-gap"><span class="pts-pill">{t.get("points")}</span><span class="small muted">{t.get("who")}</span>{if may_edit and s.get("status") != "completed" { <button type="button" class="btn btn-sm btn-ghost" onClick={|| { $plan = Plan.put!(t.get("id"), 0) }}>Later</button> } else { "" }}</div>
+                        </div>)}</div>
+                </section>)}
+        </div>
+        {if plan.get("sprints").is_empty() { <p class="muted">This project has no sprints.</p> } else { "" }}
+        <section class="panel later" onDragOver={|e| { if may_edit { e.preventDefault() } }} onDrop={|e| { e.preventDefault(); put(0) }}>
+            <h2>For later</h2>
+            <div class="sprint-rows">{plan.get("tasks").keep_if(|t| t.get("sprint_id").is_null()).map(|t|
+                <div key={t.get("id")} class="sprint-row" draggable={if may_edit { "true" } else { "false" }} onDragStart={|e| { $drag = t.get("id"); e.dataTransfer.setData("text/plain", t.get("code")) }}>
+                    <div class="row-gap"><span class={"prio-dot prio-${t.get("priority").to_str()}"}></span><span class="task-code">{t.get("code")}</span><a href={"/?task=${t.get("id").to_str()}"}>{t.get("title")}</a></div>
+                    <div class="row-gap"><span class="pts-pill">{t.get("points")}</span>{if may_edit { plan.get("sprints").keep_if(|s| s.get("status") == "active").map(|s| <button type="button" class="btn btn-sm btn-ghost" onClick={|| { $plan = Plan.put!(t.get("id"), s.get("id")) }}>Into {s.get("name")}</button>) } else { "" }}</div>
+                </div>)}</div>
+        </section>
+        {if form.truthy() {
+            <div class="modal-backdrop" onClick={|| { $form = Lyn.null_val }}><div class="modal-card" role="dialog" aria-modal="true" aria-label="New sprint" onClick={|e| { e.stopPropagation() }}>
+                <div class="modal-head"><h2>New sprint</h2><button type="button" class="icon-btn" title="Close" onClick={|| { $form = Lyn.null_val }}>×</button></div>
+                <form id="sprint" class="stack" onSubmit={|e| { e.preventDefault(); $plan = Plan.create!(form); $form = Lyn.null_val }}>
+                    <label class="field"><span>Name</span><input name="name" maxlength="60" value={form.get("name")} onInput={|e| { $form = form.set("name", e.target.value) }} required /></label>
+                    <label class="field"><span>Goal</span><input name="goal" maxlength="200" value={form.get("goal")} onInput={|e| { $form = form.set("goal", e.target.value) }} /></label>
+                    <div class="form-grid-2"><label class="field"><span>Starts</span><input name="starts" type="date" value={form.get("starts")} onInput={|e| { $form = form.set("starts", e.target.value) }} required /></label>
+                        <label class="field"><span>Ends</span><input name="ends" type="date" value={form.get("ends")} onInput={|e| { $form = form.set("ends", e.target.value) }} required /></label></div>
+                    <button type="submit" class="btn btn-primary">Plan it</button>
+                </form>
+            </div></div>
+        } else { "" }}
+    </div>
+}
+
+# @Page("/team")
+# @Auth
+Team! : Val => Html
+Team! = |_props| {
+    Lyn.page_title!("Team")
+    team = State.live!("team", "board", Reports.team!({}), "Reports.team")
+    <div class="page">
+        <header class="page-head"><h1>Team</h1><p class="muted">Open points against what each one can take</p></header>
+        <div class="team-grid">
+            {team.map(|u| <section key={u.get("id")} class="panel"><div class="row-gap"><span class="mini-avatar" style={"background: ${u.get("color").to_str()}"}>{u.get("initials")}</span><div><strong>{u.get("name")}</strong><div class="small muted">{u.get("title")}</div></div></div>
+                <p>{u.get("tasks")} open tasks, {u.get("points")} of {u.get("capacity")} points</p>
+                <progress max={if u.get("capacity") > 0 { u.get("capacity") } else { 1 }} value={u.get("points")}></progress>
+                <p class="small muted">{u.get("done")} points done, {u.get("urgent")} urgent{if u.get("points") > u.get("capacity") { <span class="text-danger"> too much</span> } else { "" }}</p></section>)}
+        </div>
+    </div>
+}
+
+# @Page("/insights")
+# @Permission("reports.see")
+Insights! : Val => Html
+Insights! = |_props| {
+    Lyn.page_title!("Insights")
+    may_export = Auth.is_allowed!("reports.export")
+    may_mail = Auth.is_allowed!("reports.mail")
+    see = State.live!("see", "board", Reports.insights!({}), "Reports.insights")
+    jobs = State.live!("jobs", "user:${Auth.user!({}).get("id").to_str()}", Reports.jobs!({}), "Reports.jobs")
+    <div class="page">
+        <header class="page-head"><h1>Insights of {Board.project!({}).get("name")}</h1><div class="head-actions">
+            {if may_mail { <button type="button" class="btn btn-ghost" onClick={|| { $jobs = Reports.digest!({}) }}>Mail what is late</button> } else { "" }}
+            {if may_export { <button type="button" class="btn btn-primary" onClick={|| { $jobs = Reports.export!({}) }}>Export</button> } else { "" }}
+        </div></header>
+        <div class="two-col">
+            <section class="panel"><h2>Open tasks</h2><div class="bar-list">{see.get("priorities").map(|p| <div class="bar-row"><div class="row-between small"><strong>{p.get("name")}</strong><span>{p.get("n")}</span></div><progress max={20} value={p.get("n")}></progress></div>)}</div></section>
+            <section class="panel"><h2>Columns</h2><div class="bar-list">{see.get("columns").map(|c| <div class="bar-row"><div class="row-between small"><strong>{c.get("name")}</strong><span>{c.get("n")} tasks, {c.get("points")} points</span></div><progress max={40} value={c.get("points")}></progress></div>)}</div></section>
+        </div>
+        <div class="two-col">
+            <section class="panel"><h2>What happened</h2><div class="activity-list">{see.get("activity").map(|a| <div key={a.get("id")} class="activity-row"><div><strong>{a.get("name")}</strong> {a.get("what")}</div><span class="small muted">{a.get("at")}</span></div>)}</div></section>
+            <section class="panel"><h2>Your jobs</h2>
+                {if jobs.is_empty() { <p class="muted">Nothing yet.</p> } else { "" }}
+                {jobs.map(|j| <div key={j.get("id")} class="job-box"><div class="row-between"><strong>{j.get("type")}</strong><span class={"pill pill-${j.get("status").to_str()}"}>{j.get("status")}</span></div>
+                    <progress max={100} value={j.get("progress")}></progress><div class="small muted">{j.get("message")}</div>
+                    {if j.get("status") == "completed" { <div class="small ok-text">{j.get("result").get("text")}{if j.get("type") == "export" { <a href={"/exports/${j.get("id").to_str()}"} data-reload> Download</a> } else { "" }}</div> } else { "" }}</div>)}
+                <p class="small muted">Each working day at eight, what is late goes to the leads.</p>
+                {if see.get("digest").is_null() { "" } else { <pre class="mail-preview">{see.get("digest").get("body")}</pre> }}
+            </section>
+        </div>
+    </div>
+}

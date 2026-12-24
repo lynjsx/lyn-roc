@@ -1,0 +1,47 @@
+# @Page("/notices")
+# @Auth
+News! : Val => Html
+News! = |_props| {
+    Lyn.page_title!("News")
+    list = State.live!("list", "user:${Auth.user!({}).get("id").to_str()}", Notices.list!({}), "Notices.list")
+    <div class="content-narrow"><div class="page-head"><h1>News</h1><button type="button" class="btn btn-sm" onClick={|| { $list = Notices.read!({}) }}>I have read them</button></div>
+        {if list.is_empty() { <div class="empty">Nothing yet.</div> } else { "" }}
+        <div class="nc-list">{list.map(|n| <div key={n.get("id")} class={if n.get("seen").truthy() { "nc-item" } else { "nc-item unread" }}>
+            <a href={if n.get("kind") == "message" { "/messages?with=${n.get("by_id").to_str()}" } else { "/t/${n.get("thread_id").to_str()}" }}><strong>{n.get("name")}</strong> {if n.get("kind") == "reply" { "answered in " } else if n.get("kind") == "mention" { "wrote your name in " } else if n.get("kind") == "solution" { "says that your answer helped: " } else { "sent you a message" }}{n.get("title")}</a> <span class="muted small">{n.get("at")}</span></div>)}</div></div>
+}
+
+# @Page("/messages")
+# @Auth
+Messages! : Val => Html
+Messages! = |props| {
+    Lyn.page_title!("Messages")
+    me = Auth.user!({}).get("id")
+    asked = Lyn.str(Lyn.get_str(props, "with", "")).to_i64(0)
+    other = Db.one!("SELECT id, name FROM users WHERE id = ? AND id <> ?", [Lyn.int(asked), me])
+    writes = Auth.is_allowed!("forum.write")
+    # Who writes to somebody new isn't in the list of talks yet
+    talks = State.live!("talks", "user:${me.to_str()}", People.talks!({}), "People.talks")
+    other_id = State.use!("other_id", if other.is_null() { Lyn.int(0) } else { other.get("id") })
+    name = State.use!("name", if other.is_null() { Lyn.str("") } else { other.get("name") })
+    talk = State.use!("talk", if other.is_null() { Lyn.arr([]) } else { People.talk!(asked) })
+    text = State.use!("text", "")
+    <div class="content-wide"><div class="page-head"><h1>Messages</h1><p class="muted">Only the two of you can read them</p></div><div class="messages">
+        <div class="conv-list">{if talks.is_empty() { <p class="muted">Nobody has written yet.</p> } else { "" }}{talks.map(|t| <button type="button" key={t.get("id")} class={if t.get("id") == other_id { "conv-row btn active" } else { "conv-row btn" }} onClick={|| { $other_id = t.get("id"); $name = t.get("name"); $talk = People.talk!(t.get("id")) }}><strong>{t.get("name")}</strong> <span class="conv-preview">{t.get("last")}</span></button>)}</div>
+        {if other_id == 0 { <p class="muted">Choose somebody, or open a profile.</p> } else { <section class="conversation card"><h2>{name}</h2>
+            {talk.map(|m| <div key={m.get("id")} class={if m.get("mine").truthy() { "msg mine" } else { "msg" }}><div class="msg-bubble"><div class="msg-body" style="white-space: pre-wrap">{m.get("body")}</div><span class="muted small">{m.get("at")}</span></div></div>)}
+            {if writes { <form class="send-box" onSubmit={|e| { e.preventDefault(); $talk = People.send!(other_id, text); $talks = People.talks!({}); $text = "" }}><textarea class="input" rows="2" aria-label="Message" value={text} onInput={|e| { $text = e.target.value }} required></textarea><button type="submit" class="btn btn-primary">Send</button></form> } else { "" }}</section> }}
+    </div></div>
+}
+
+# @Page("/moderation")
+# @Permission("forum.moderate")
+Reports! : Val => Html
+Reports! = |_props| {
+    Lyn.page_title!("Reports")
+    list = State.live!("list", "moderators", Moderation.queue!({}), "Moderation.queue")
+    <div class="content-narrow"><div class="page-head"><h1>Reports</h1></div>
+        {if list.is_empty() { <div class="empty">Nothing to look at.</div> } else { "" }}
+        <div class="report-queue">{list.map(|r| <section key={r.get("id")} class="report card"><div class="report-head"><a class="report-title" href={"/t/${r.get("thread_id").to_str()}#p${r.get("post_id").to_str()}"}>{r.get("title")}</a> <span class="muted small">{r.get("at")}</span></div>
+            <p><strong>{r.get("by")}</strong>: {r.get("reason")}</p><blockquote class="report-excerpt"><a href={"/u/${r.get("writer_id").to_str()}"}>{r.get("writer")}</a>: {r.get("body")}</blockquote>
+            <div class="report-actions"><button type="button" class="btn btn-sm btn-danger" onClick={|| { $list = Moderation.decide!(r.get("id"), True) }}>Hide the post</button><button type="button" class="btn btn-sm" onClick={|| { $list = Moderation.decide!(r.get("id"), False) }}>It may stay</button></div></section>)}</div></div>
+}

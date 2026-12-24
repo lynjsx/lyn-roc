@@ -1,0 +1,123 @@
+# Markdown as values, not as HTML: the page makes the tags, so nothing that somebody writes can become one.
+# A block: kind (p, h, code, quote, ul, ol) and lines, each of them a list of parts. A part: text, and maybe bold, italic, code, href.
+
+# What stands between two marks: "a *b* c" with "*" gives a, b, c, and b is meant. A mark without its partner, or with a space behind it, stays: 2 * 3 * 4
+between : Str, Str -> List((Bool, Str))
+between = |text, mark| {
+    pieces = text.split_on(mark)
+    n = pieces.len()
+    whole = if n % 2 == 1 { pieces } else { pieces.take_first(n - 2).append("${pieces.get(n - 2) ?? ""}${mark}${pieces.get(n - 1) ?? ""}") }
+    whole.map_with_index(|p, i| if i % 2 == 0 { (False, p) } else if p.is_empty() or p.starts_with(" ") or p.ends_with(" ") { (False, "${mark}${p}${mark}") } else { (True, p) }).fold([], |l, (meant, p)| match l.last() {
+        Ok((False, before)) if !meant => l.drop_last(1).append((False, "${before}${p}"))
+        _ => l.append((meant, p))
+    }).keep_if(|(_, p)| !p.is_empty())
+}
+
+part : Str, Bool, Bool, Str -> Val
+part = |text, bold, italic, href| Lyn.obj([("text", Lyn.str(text)), ("bold", Lyn.bool(bold)), ("italic", Lyn.bool(italic)), ("href", if href == "" { Lyn.null_val } else { Lyn.str(href) })])
+
+# Only addresses of the web, and pages of this site
+safe : Str -> Bool
+safe = |a| (a.starts_with("https://") or a.starts_with("http://") or (a.starts_with("/") and !a.starts_with("//"))) and !a.contains(" ") and !a.contains("\\")
+
+is_name : U8 -> Bool
+is_name = |b| (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b == 45
+
+# The names behind an @ in a text, each once
+mentions : Str -> List(Str)
+mentions = |text| {
+    var $names = []
+    for piece in " ${text}".split_on("@").drop_first(1) {
+        name = Str.from_utf8_lossy(up_to(piece.to_utf8(), is_name))
+        if !name.is_empty() and !$names.contains(name) and $names.len() < 10 { $names = $names.append(name) }
+    }
+    $names
+}
+
+up_to : List(U8), (U8 -> Bool) -> List(U8)
+up_to = |bytes, good| {
+    var $n = 0.U64
+    var $on = True
+    for b in bytes { if $on and good(b) { $n = $n + 1 } else { $on = False } }
+    bytes.take_first($n)
+}
+
+# Words that are an address or @somebody are links by themselves
+plain : Str, Bool, Bool -> List(Val)
+plain = |text, bold, italic| {
+    var $out = []
+    var $said = ""
+    var $first = True
+    for word in text.split_on(" ") {
+        gap = if $first { "" } else { " " }
+        $first = False
+        name = if word.starts_with("@") { Str.from_utf8_lossy(up_to(word.to_utf8().drop_first(1), is_name)) } else { "" }
+        if (word.starts_with("https://") or word.starts_with("http://")) and safe(word) {
+            $out = $out.append(part("${$said}${gap}", bold, italic, "")).append(part(word, bold, italic, word))
+            $said = ""
+        } else if name != "" {
+            $out = $out.append(part("${$said}${gap}", bold, italic, "")).append(part("@${name}", bold, italic, "/u/${name}"))
+            $said = Str.from_utf8_lossy(word.to_utf8().drop_first(name.to_utf8().len() + 1))
+        } else { $said = "${$said}${gap}${word}" }
+    }
+    $out.append(part($said, bold, italic, "")).keep_if(|p| p.get("text") != "")
+}
+
+# [words](address)
+links : Str, Bool, Bool -> List(Val)
+links = |text, bold, italic| {
+    pieces = text.split_on("[")
+    pieces.map_with_index(|p, i| {
+        halves = p.split_on("](")
+        rest = halves.get(1) ?? ""
+        href = rest.split_on(")").get(0) ?? ""
+        if i > 0 and halves.len() == 2 and rest.contains(")") and safe(href) and !(halves.get(0) ?? "").is_empty() {
+            [part(halves.get(0) ?? "", bold, italic, href)].concat(plain(Str.join_with(rest.split_on(")").drop_first(1), ")"), bold, italic))
+        } else { plain(if i == 0 { p } else { "[${p}" }, bold, italic) }
+    }).fold([], |l, x| l.concat(x))
+}
+
+parts : Str -> Val
+parts = |text| Lyn.arr(between(text, "`").map(|(is_code, c)| if is_code { [Lyn.obj([("text", Lyn.str(c)), ("code", Lyn.bool(True))])] } else { between(c, "**").map(|(bold, b)| between(b, "*").map(|(italic, t)| links(t, bold, italic)).fold([], |l, x| l.concat(x))).fold([], |l, x| l.concat(x)) }).fold([], |l, x| l.concat(x)))
+
+# "1. x", "- x": what stands behind the mark
+item_of : Str -> { kind : Str, text : Str }
+item_of = |line| {
+    digits = Str.from_utf8_lossy(up_to(line.to_utf8(), |b| b >= 48 and b <= 57))
+    cut = |n| Str.from_utf8_lossy(line.to_utf8().drop_first(n)).trim()
+    if line.starts_with("- ") or line.starts_with("* ") { { kind: "ul", text: cut(2) } } else if !digits.is_empty() and line.starts_with("${digits}. ") { { kind: "ol", text: cut(digits.to_utf8().len() + 2) } } else if line.starts_with("> ") { { kind: "quote", text: cut(2) } } else if line.starts_with("### ") { { kind: "h", text: cut(4) } } else if line.starts_with("## ") { { kind: "h", text: cut(3) } } else if line.starts_with("# ") { { kind: "h", text: cut(2) } } else { { kind: if line.trim().is_empty() { "" } else { "p" }, text: line } }
+}
+
+# The page draws a line for each of "lines"; the roles say to who can't see it that this is a list, a heading, a quote
+block : Str, List(Str) -> Val
+block = |kind, lines| {
+    role = if kind == "ul" or kind == "ol" { Lyn.str("list") } else if kind == "h" { Lyn.str("heading") } else if kind == "quote" { Lyn.str("blockquote") } else { Lyn.null_val }
+    item = if kind == "ul" or kind == "ol" { Lyn.str("listitem") } else { Lyn.null_val }
+    Lyn.obj([("kind", Lyn.str(kind)), ("role", role), ("item", item), ("lines", Lyn.arr(lines.map(|l| if kind == "code" { Lyn.arr([part(l, False, False, "")]) } else { parts(l) })))])
+}
+
+blocks : Str -> Val
+blocks = |text| {
+    var $out = []
+    var $kind = ""
+    var $lines = []
+    var $code = False
+    for line in text.split_on("\n") {
+        if line.trim().starts_with("```") {
+            if $kind != "" or $code { $out = $out.append(block(if $code { "code" } else { $kind }, $lines)) }
+            $code = !$code
+            $kind = ""
+            $lines = []
+        } else if $code { $lines = $lines.append(line) } else {
+            got = item_of(line)
+            if got.kind != $kind or got.kind == "h" {
+                if $kind != "" { $out = $out.append(block($kind, $lines)) }
+                $lines = []
+            }
+            $kind = got.kind
+            if got.kind != "" { $lines = $lines.append(got.text) }
+        }
+    }
+    if $code or $kind != "" { $out = $out.append(block(if $code { "code" } else { $kind }, $lines)) }
+    Lyn.arr($out)
+}

@@ -1,0 +1,61 @@
+# @Page("/t/{id}")
+Thread! : Val => Html
+Thread! = |props| {
+    id = Lyn.get_int(props, "id", 0)
+    t = Forum.thread!(id)
+    Lyn.page_title!(t.get("title").to_str())
+    me = Auth.user!({}).get("id")
+    writes = Auth.is_allowed!("forum.write")
+    moderates = Auth.is_allowed!("forum.moderate")
+    asks = !me.is_null() and t.get("user_id") == me
+
+    tags = Db.query!("SELECT tag FROM tags WHERE thread_id = ? ORDER BY tag", [Lyn.int(id)])
+    thread = State.use!("thread", Forum.show!(id))
+    answer = State.use!("answer", "")
+    editing = State.use!("editing", 0)
+    text = State.use!("text", "")
+    # Markdown comes as blocks of lines of parts (app/Markdown.lynroc): here they become tags, and a text stays a text
+    preview = State.use!("preview", Lyn.null_val)
+    history = State.use!("history", Lyn.null_val)
+    said = State.use!("said", "")
+    locked = thread.get("locked").truthy()
+    poll = thread.get("poll")
+
+    <article>
+        <header class="thread-header">
+            <h1 class="thread-h1">{t.get("title")}</h1>
+            <div class="thread-header-meta"><Category slug={t.get("slug")} name={t.get("category")} color={t.get("color")} />{if locked { <span class="flair">closed</span> } else { "" }}
+                {if thread.get("pinned").truthy() { <span class="flair">on top</span> } else { "" }}{tags.map(|g| <a class="tag" href={"/?tag=${g.get("tag").to_str()}"}>{g.get("tag")}</a>)}
+                {if !me.is_null() { <button type="button" class="btn btn-sm keep" onClick={|| { $thread = Forum.keep!(id) }}>{if thread.get("kept").truthy() { "Forget it" } else { "Keep it" }}</button> } else { "" }}
+                {if moderates { <button type="button" class="btn btn-sm" onClick={|| { $thread = Forum.pin!(id, !thread.get("pinned").truthy()) }}>{if thread.get("pinned").truthy() { "Not on top" } else { "On top" }}</button> } else { "" }}
+                {if moderates { <button type="button" class="btn btn-sm lock" onClick={|| { $thread = Forum.lock!(id, !locked) }}>{if locked { "Open again" } else { "Close" }}</button> } else { "" }}</div>
+        </header>
+        {if said == "" { "" } else { <p class="notice" role="status">{said}</p> }}
+        {if poll.is_null() { "" } else { <section class="poll card"><h2 class="poll-q">{poll.get("question")}</h2>
+            <div class="poll-options">{poll.get("options").map(|o| <div key={o.get("id")} class="poll-option"><button type="button" class="btn btn-sm" disabled={!writes or locked} onClick={|| { $thread = Forum.choose!(id, o.get("id")) }}>{o.get("text")}</button> <progress max={if poll.get("all_votes") > 0 { poll.get("all_votes") } else { 1 }} value={o.get("votes")}></progress> <span class="poll-pct">{o.get("votes")}{if o.get("id") == poll.get("mine") { ", yours too" } else { "" }}</span></div>)}</div>
+            <p class="muted small">{poll.get("all_votes")} votes. You may change yours until the thread is closed.</p></section> }}
+        <div class="posts">{thread.get("posts").map(|p| <section key={p.get("id")} id={"p${p.get("id").to_str()}"} class={if p.get("hidden").truthy() { "post is-hidden" } else if p.get("id") == thread.get("solution_id") { "post is-solution" } else { "post" }}>
+            <div class="post-author"><a class="post-author-name" href={"/u/${p.get("user_id").to_str()}"}>{p.get("name")}</a>{if p.get("role") == "moderator" { <span class="role role-mod">moderator</span> } else { "" }}</div>
+            <div class="post-main">
+                <div class="post-head"><span>{p.get("at")}{if p.get("edited").truthy() { ", edited" } else { "" }}</span></div>
+                {if p.get("id") == thread.get("solution_id") { <div class="solution-banner">This helped</div> } else { "" }}
+                {if editing == p.get("id") { <form class="stack" onSubmit={|e| { e.preventDefault(); $thread = Forum.edit!(p.get("id"), text); $editing = 0 }}><textarea class="input" rows="6" value={text} onInput={|e| { $text = e.target.value }}></textarea><button type="submit" class="btn btn-primary btn-sm">Save</button></form> } else if p.get("hidden").truthy() and !moderates { <p class="muted">A moderator has hidden this post.</p> } else { <div class="post-body md">{p.get("blocks").map(|b| <div class={"md-${b.get("kind").to_str()}"} role={b.get("role")}>{b.get("lines").map(|l| <div class="md-line" role={b.get("item")}>{l.map(|x| if x.get("code").truthy() { <code>{x.get("text")}</code> } else if x.get("href").truthy() { <a href={x.get("href")} rel="nofollow ugc noopener">{x.get("text")}</a> } else if x.get("bold").truthy() { <strong>{x.get("text")}</strong> } else if x.get("italic").truthy() { <em>{x.get("text")}</em> } else { <span>{x.get("text")}</span> })}</div>)}</div>)}</div> }}
+                <div class="post-actions">
+                    <button type="button" class="btn btn-sm vote-post" disabled={!writes or p.get("user_id") == me} onClick={|| { $thread = Forum.vote!(p.get("id")) }}>{if p.get("voted").truthy() { "Voted" } else { "Vote" }} ({p.get("votes")})</button>
+                    {if writes and p.get("user_id") == me and !locked { <button type="button" class="btn btn-sm edit-post" onClick={|| { $editing = p.get("id"); $text = p.get("body") }}>Edit</button> } else { "" }}
+                    {if asks or moderates { <button type="button" class="btn btn-sm solve-post" onClick={|| { $thread = Forum.solve!(p.get("id")) }}>{if p.get("id") == thread.get("solution_id") { "It didn't help" } else { "This helped" }}</button> } else { "" }}
+                    {if writes and !locked and !p.get("hidden").truthy() { <button type="button" class="btn btn-sm quote-post" onClick={|| { $answer = "${answer.to_str()}> @${p.get("name").to_str()}: ${p.get("quote").to_str()}\n\n" }}>Quote</button> } else { "" }}
+                    {if writes and p.get("user_id") != me { <button type="button" class="btn btn-sm report-post" onClick={|| { why = prompt("What is wrong with this post?", ""); if !is_null(why) { _ = Moderation.report!(p.get("id"), why); $said = "Thank you. A moderator will look at it." } }}>Report</button> } else { "" }}
+                    {if moderates and p.get("edited").truthy() { <button type="button" class="btn btn-sm old-post" onClick={|| { $history = Moderation.revisions!(p.get("id")) }}>Before</button> } else { "" }}
+                    {if moderates { <button type="button" class="btn btn-sm hide-post" onClick={|| { $thread = Forum.hide!(p.get("id"), !p.get("hidden").truthy()) }}>{if p.get("hidden").truthy() { "Show" } else { "Hide" }}</button> } else { "" }}
+                </div>
+            </div>
+        </section>)}</div>
+        {if locked { <p class="notice">This thread is closed.</p> } else if !writes { <p class="notice"><a href="/login">Sign in</a> to answer.</p> } else { <form id="reply" class="composer stack card" onSubmit={|e| { e.preventDefault(); $thread = Forum.reply!(id, answer); $answer = ""; $preview = Lyn.null_val }}>
+            <label class="field"><span>Your answer</span><textarea class="input" rows="5" value={answer} onInput={|e| { $answer = e.target.value }} required></textarea></label><p class="muted small">**bold**, *slanted*, `code`, - a list, {"> a quote"}, [words](https://address), @Name</p>
+            {if preview.is_null() { "" } else { <div class="editor-preview md">{preview.map(|b| <div class={"md-${b.get("kind").to_str()}"} role={b.get("role")}>{b.get("lines").map(|l| <div class="md-line" role={b.get("item")}>{l.map(|x| if x.get("code").truthy() { <code>{x.get("text")}</code> } else if x.get("href").truthy() { <a href={x.get("href")} rel="nofollow ugc noopener">{x.get("text")}</a> } else if x.get("bold").truthy() { <strong>{x.get("text")}</strong> } else if x.get("italic").truthy() { <em>{x.get("text")}</em> } else { <span>{x.get("text")}</span> })}</div>)}</div>)}</div> }}
+            <div class="row"><button type="submit" class="btn btn-primary">Answer</button> <button type="button" class="btn" onClick={|| { $preview = Forum.preview!(answer) }}>How it looks</button></div>
+        </form> }}
+        {if history.is_null() { "" } else { <section class="card revisions"><h2>What stood there before</h2>{history.map(|h| <div key={h.get("id")} class="revision"><p class="revision-meta">{h.get("at")}</p><pre>{h.get("body")}</pre></div>)}<button type="button" class="btn btn-sm" onClick={|| { $history = Lyn.null_val }}>Close</button></section> }}
+    </article>
+}

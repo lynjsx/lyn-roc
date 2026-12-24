@@ -1,0 +1,67 @@
+# @Page("/")
+Index! : Val => Html
+Index! = |_props| {
+    people = Lyn.obj([("1", Lyn.str("Ari")), ("2", Lyn.str("Bea")), ("3", Lyn.str("Cai")), ("4", Lyn.str("Dev"))])
+    tasks = State.use!("tasks", [
+        { id: 1, title: "Sign-up form", points: 3, owner: "1", done: False, notes: "Email and password; send the welcome mail.", steps: ["Markup", "Validation", "Welcome mail"] },
+        { id: 2, title: "Invoice export", points: 8, owner: "2", done: False, notes: "CSV first; PDF can wait.", steps: ["Query", "CSV writer", "Download button", "Tests"] },
+        { id: 3, title: "Fix the date picker", points: 1, owner: "3", done: True, notes: "It opened on the wrong month in January.", steps: [] },
+        { id: 4, title: "Dark mode", points: 5, owner: "4", done: False, notes: "Follow the system setting.", steps: ["Colors", "Toggle"] },
+    ])
+    sort = State.use!("sort", "added")
+    hide_done = State.use!("hide_done", False)
+    open = State.use!("open", 0)
+    draft = State.use!("draft", "")
+    next_id = State.use!("next_id", 5)
+
+    left = tasks.drop_if(|t| t.get("done").truthy())
+    shown = if hide_done.truthy() { Val.from(left) } else { tasks }
+
+    add = || {
+        if trim(draft) == "" { return {} }
+        $tasks = push(tasks, { id: next_id, title: trim(draft), points: 2, owner: "1", done: False, notes: "", steps: ["Plan", "Build", "Review"] })
+        $next_id = next_id + 1
+        $draft = ""
+    }
+    toggle = |id| {
+        $tasks = tasks.map(|t| if t.get("id") == id { t.set("done", !t.get("done")) } else { t })
+    }
+    by = |key| {
+        $sort = key
+        $tasks = tasks.sort_by(|t| if key == "title" { t.get("title") } else if key == "points" { 0 - t.get("points") } else { t.get("id") })
+    }
+
+    <section class="board">
+        <header>
+            <h1>Sprint board</h1>
+            <span class="pill">{left.len()} open</span>
+            <span class="pill big">{tasks.count_if(|t| t.get("done").truthy())} done</span>
+        </header>
+
+        <div class="toolbar">
+            <span>Sort:</span>
+            <button type="button" class={if sort == "added" { "on" } else { "" }} onClick={|| by("added")}>Added</button>
+            <button type="button" class={if sort == "points" { "on" } else { "" }} onClick={|| by("points")}>Points</button>
+            <button type="button" class={if sort == "title" { "on" } else { "" }} onClick={|| by("title")}>Title</button>
+            <label><input type="checkbox" checked={hide_done} onChange={|| { $hide_done = !hide_done }} /> Hide done</label>
+        </div>
+
+        <ul class="tasks">
+            {shown.map(|t|
+                <li key={t.get("id")} class={if t.get("done").truthy() { "card done" } else { "card" }}>
+                    <div class="row">
+                        <input type="checkbox" checked={t.get("done")} aria-label={"Done: ${t.get("title").to_str()}"} onChange={|| toggle(t.get("id"))} />
+                        <button type="button" class="title" aria-expanded={open == t.get("id")} onClick={|| { $open = if open == t.get("id") { 0 } else { t.get("id") } }}>{t.get("title")}</button>
+                        <span class="pill">{t.get("points")} pts</span>
+                        <span class="avatar">{people.get(t.get("owner").to_str())}</span>
+                    </div>
+                    {if open == t.get("id") { <div class="details"><p>{t.get("notes")}</p><ol>{t.get("steps").map(|step| <li>{step}</li>)}</ol></div> } else { "" }}
+                </li>)}
+        </ul>
+
+        <form class="add" onSubmit={|e| { e.preventDefault(); add() }}>
+            <input placeholder="New task" value={draft} onInput={|e| { $draft = e.target.value }} />
+            <button type="submit">Add</button>
+        </form>
+    </section>
+}

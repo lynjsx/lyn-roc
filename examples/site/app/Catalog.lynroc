@@ -1,0 +1,16 @@
+# The products; a shop of its own would have them in its database.
+Product : { sku : Str, name : Str, price : I64, about : Str }
+
+all : List(Product)
+all = [
+    { sku: "green-tea", name: "Green tea", price: 450, about: "Sencha from Shizuoka." },
+    { sku: "black-tea", name: "Black tea", price: 390, about: "Assam, strong and malty." },
+    { sku: "mug", name: "Mug", price: 1200, about: "Stoneware, 350 ml." },
+    { sku: "teapot", name: "Teapot", price: 3400, about: "Cast iron, 0.8 l." },
+]
+
+find : Str -> Try(Product, [NotFound])
+find = |sku| all.find_first(|p| p.sku == sku)
+
+money : I64 -> Str
+money = |cents| "\$${Lyn.format_money(cents)}"

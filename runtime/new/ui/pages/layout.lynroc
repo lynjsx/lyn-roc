@@ -1,0 +1,6 @@
+# What every page has around it
+Layout! : Val => Html
+Layout! = |props| {
+    Lyn.page_stylesheet!("/style.css")
+    <main>{props.get("children")}</main>
+}

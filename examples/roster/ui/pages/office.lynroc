@@ -1,0 +1,62 @@
+# @Page("/people")
+# @Auth
+Everybody! : Val => Html
+Everybody! = |_props| {
+    Lyn.page_title!("People")
+    may = Auth.is_allowed!("people.edit")
+    departments = Db.query!("SELECT id, name FROM departments ORDER BY id", [])
+    people = State.live!("people", "roster", People.list!({}), "People.list")
+    form = State.use!("form", Lyn.null_val)
+    find = State.use!("find", "")
+    put = |field, v| { $form = form.set(field, v) }
+    <div class="page">
+        <header class="page-head"><h1>People</h1>{if may { <button type="button" class="btn btn-primary" onClick={|| { $form = { id: 0, name: "", email: "", title: "", department_id: 1, role: "staff", wage: 0, max_hours: 40, skills: "", password: "" } }}>Somebody new</button> } else { "" }}</header>
+        <div class="toolbar"><input type="search" class="search-input" placeholder="A name, a job, or what somebody can do" value={find} onInput={|e| { $find = e.target.value }} /></div>
+        <div class="staff-grid">{people.keep_if(|u| "${u.get("name").to_str()} ${u.get("title").to_str()} ${u.get("skills").to_str()} ${u.get("department").to_str()}".with_ascii_lowercased().contains(find.to_str().with_ascii_lowercased())).map(|u| <section key={u.get("id")} class="staff-card">
+            <div class="row-between"><strong>{u.get("name")}</strong>{if u.get("active").truthy() { <span class="pill pill-subtle">{u.get("department")}</span> } else { <span class="pill pill-danger">left</span> }}</div>
+            <div class="small muted">{u.get("title")}</div><div class="small">{u.get("skills")}</div>
+            {if u.get("wage").is_null() { "" } else { <div class="staff-stats small"><span>{u.get("wage_text")} an hour</span> <span>{u.get("max_hours")} h a week</span></div> }}
+            {if may { <div class="row-gap">{if u.get("active").truthy() { <><button type="button" class="btn btn-sm btn-ghost" onClick={|| { $form = u }}>Change</button><button type="button" class="btn btn-sm btn-ghost" onClick={|| { if confirm("${u.get("name").to_str()} doesn't work here any more?") { $people = People.leave!(u.get("id")) } }}>Has left</button></> } else { <button type="button" class="btn btn-sm btn-ghost" onClick={|| { word = prompt("A new password, 10 characters or more", ""); if !is_null(word) { $people = People.back!(u.get("id"), word) } }}>Is back</button> }}</div> } else { "" }}
+        </section>)}</div>
+        {if form.truthy() { <div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true" aria-label="A person" onKeyDown={|e| { if e.key == "Escape" { $form = Lyn.null_val } }}>
+            <div class="modal-head"><h2>{if form.get("id") == 0 { "Somebody new" } else { form.get("name").to_str() }}</h2><button type="button" class="btn btn-sm btn-ghost" aria-label="Close" onClick={|| { $form = Lyn.null_val }}>×</button></div>
+            <form class="stack" onSubmit={|e| { e.preventDefault(); $people = People.save!(form); $form = Lyn.null_val }}><div class="form-grid">
+                <label class="field"><span>Name</span><input name="name" value={form.get("name")} onInput={|e| put("name", e.target.value)} required /></label>
+                <label class="field"><span>Email</span><input name="email" type="email" value={form.get("email")} onInput={|e| put("email", e.target.value)} required /></label>
+                <label class="field"><span>Job</span><input name="title" value={form.get("title")} onInput={|e| put("title", e.target.value)} /></label>
+                <label class="field"><span>Department</span><select value={form.get("department_id")} onChange={|e| put("department_id", int(e.target.value))}>{departments.map(|d| <option value={d.get("id")}>{d.get("name")}</option>)}</select></label>
+                <label class="field"><span>Wage an hour</span><input name="wage" type="number" min="0" max="1000" step="0.01" value={form.get("wage")} onInput={|e| put("wage", e.target.value)} required /></label>
+                <label class="field"><span>Hours a week</span><input name="hours" type="number" min="1" max="60" value={form.get("max_hours")} onInput={|e| put("max_hours", int(e.target.value))} required /></label>
+                <label class="field"><span>Role</span><select value={form.get("role")} onChange={|e| put("role", e.target.value)}><option value="staff">Staff</option><option value="manager">Manager</option></select></label>
+                <label class="field"><span>Can do</span><input value={form.get("skills")} onInput={|e| put("skills", e.target.value)} /></label>
+                {if form.get("id") == 0 { <label class="field"><span>First password</span><input name="password" type="password" autocomplete="new-password" minlength="10" value={form.get("password")} onInput={|e| put("password", e.target.value)} required /></label> } else { "" }}
+            </div><div class="modal-foot"><button type="submit" class="btn btn-primary">Save</button></div></form>
+        </div></div> } else { "" }}
+    </div>
+}
+
+# @Page("/wages")
+# @Permission("wages.see")
+Wages! : Val => Html
+Wages! = |_props| {
+    Lyn.page_title!("Wages")
+    week = State.live!("week", "roster", Pay.week!({}), "Pay.week")
+    jobs = State.live!("jobs", "user:${Auth.user!({}).get("id").to_str()}", Pay.jobs!({}), "Pay.jobs")
+    <div class="page">
+        <header class="page-head"><div><h1>Wages of the week of {week.get("first")}</h1><p class="muted">What is over somebody's limit is paid one and a half times. Another week is chosen on the page Week</p></div>
+            <button type="button" class="btn btn-primary" onClick={|| { $jobs = Pay.export!({}) }}>Export</button></header>
+        <div class="two-col">
+            <section class="panel"><h2>Departments</h2>{week.get("departments").map(|d| <div key={d.get("id")} class="budget-row">
+                <div class="row-between"><strong>{d.get("name")}</strong><span class={if d.get("cost") > d.get("budget") { "text-danger" } else { "" }}>{Lyn.format_money(d.get("cost").to_i64(0))} of {Lyn.format_money(d.get("budget").to_i64(0))}</span></div>
+                <progress max={if d.get("budget") > 0 { d.get("budget") } else { 1 }} value={d.get("cost")}></progress>
+                <div class="row-between small"><span>{d.get("hours")} hours</span><button type="button" class="btn btn-sm btn-ghost" onClick={|| { sum = prompt("The budget of a week", ""); if !is_null(sum) { $week = Pay.budget!(d.get("id"), sum.to_f64(0)) } }}>Change</button></div></div>)}
+                <p>{week.get("free")} free shifts</p></section>
+            <section class="panel"><h2>Over the limit</h2>{if week.get("over").is_empty() { <p class="muted">Nobody.</p> } else { "" }}{week.get("over").map(|u| <p key={u.get("id")} class="text-warn">{u.get("name")}: {u.get("hours")} of {u.get("most")} hours</p>)}</section>
+        </div>
+        <div class="two-col">
+            <section class="panel"><h2>Your jobs</h2>{if jobs.is_empty() { <p class="muted">Nothing yet.</p> } else { "" }}{jobs.map(|j| <div key={j.get("id")} class="job-card"><div class="row-between"><strong>{j.get("type")}</strong><span class="pill pill-info">{j.get("status")}</span></div><progress max={100} value={j.get("progress")}></progress>
+                {if j.get("status") == "completed" { <div class="small">{j.get("result").get("text")}{if j.get("type") == "wages" { <a href={"/wages/${j.get("id").to_str()}"} data-reload> Download</a> } else { "" }}</div> } else { <div class="small muted">{j.get("message")}</div> }}</div>)}</section>
+            <section class="panel"><h2>What was changed</h2><div class="audit-list">{week.get("log").map(|l| <div key={l.get("id")} class="audit-row"><strong>{l.get("name")}</strong> {l.get("what")} <span class="small muted">{l.get("at")}</span></div>)}</div></section>
+        </div>
+    </div>
+}

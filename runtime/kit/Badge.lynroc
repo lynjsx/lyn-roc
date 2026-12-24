@@ -1,0 +1,6 @@
+# A small label for a status: <Badge text="Paid" tone="success" /> (tone: success, warning, danger or info)
+Badge! : Val => Html
+Badge! = |props| {
+    tone = Lyn.get_str(props, "tone", "info")
+    <span class={"badge badge-${tone}"}>{props.get("text")}</span>
+}

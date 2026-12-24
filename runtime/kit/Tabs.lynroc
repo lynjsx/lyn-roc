@@ -1,0 +1,13 @@
+# Tabs with a text each: <Tabs items={[{ label: "Price", text: "12 a month" }]} />
+Tabs! : Val => Html
+Tabs! = |props| {
+    items = props.get("items")
+    open = State.use!("open", 0)
+    <div class="tabs">
+        <div role="tablist">
+            {items.map_with_index(|t, i|
+                <button type="button" role="tab" aria-selected={if open == Val.from(i) { "true" } else { "false" }} class={if open == Val.from(i) { "tab active" } else { "tab" }} onClick={|| { $open = i }}>{t.get("label")}</button>)}
+        </div>
+        {items.map_with_index(|t, i| <div role="tabpanel" hidden={open != Val.from(i)}>{t.get("text")}</div>)}
+    </div>
+}

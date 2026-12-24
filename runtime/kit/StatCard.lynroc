@@ -1,0 +1,10 @@
+# One figure: <StatCard label="Orders today" value={count} trend="+12%" />
+StatCard! : Val => Html
+StatCard! = |props| {
+    trend = props.get("trend")
+    <div class="stat-card">
+        <div class="stat-label">{props.get("label")}</div>
+        <div class="stat-value">{props.get("value")}</div>
+        {if trend.truthy() { <div class="stat-trend">{trend}</div> } else { "" }}
+    </div>
+}

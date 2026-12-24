@@ -1,0 +1,7 @@
+# @Layout
+Layout! : Val => Html
+Layout! = |props| {
+    Lyn.page_title!("Sprint board")
+    Lyn.page_stylesheet!("/board.css")
+    <main>{props.get("children")}</main>
+}

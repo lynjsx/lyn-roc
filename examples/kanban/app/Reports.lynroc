@@ -1,0 +1,157 @@
+# ---- Work for later: the queue does it, and says how far it is ----
+
+# Only one's own jobs: the live channel is of the account, and so is the list
+# @Rpc
+# @Auth
+jobs! : {} => Val
+jobs! = |{}| {
+    if Db.scalar!("SELECT COUNT(*) FROM sqlite_master WHERE name = 'lyn_jobs'", []) == 0 { return Lyn.arr([]) }
+    Lyn.arr(Db.query!("SELECT id, type, status, progress, progress_msg AS message, result FROM lyn_jobs WHERE owner_id = ? ORDER BY id DESC LIMIT 8", [Lyn.str(Auth.user!({}).get("id").to_str())]).map(|j| j.set("result", Lyn.parse_json(j.get("result").to_str()))))
+}
+
+start! : Str => Val
+start! = |job| {
+    me = Auth.user!({}).get("id")
+    _ = Queue.push_for!(job, Lyn.obj([("project", Lyn.int(Board.project_id!({}))), ("user", me)]), me)
+    jobs!({})
+}
+
+step! : Val, I64, Str => {}
+step! = |payload, percent, message| {
+    Queue.progress!(percent, message)
+    Live.publish!("user:${payload.get("user").to_str()}", Lyn.null_val)
+}
+
+# @Rpc
+# @Permission("tasks.assign", label="Let tasks be shared out", group="Tasks")
+# @RateLimit(10, 60)
+share_out! : {} => Val
+share_out! = |{}| start!("share out")
+
+# Open tasks of the active sprint that nobody has go to whoever has the most room. Doing it twice changes nothing more
+# @Job("share out")
+share_out_job! : Val => Val
+share_out_job! = |payload| {
+    tasks = Db.query!("SELECT t.id, t.code, t.points FROM tasks t JOIN sprints s ON s.id = t.sprint_id JOIN columns c ON c.id = t.column_id WHERE t.project_id = ? AND s.status = 'active' AND NOT c.is_done AND t.assignee_id IS NULL ORDER BY t.points DESC, t.id", [payload.get("project")])
+    step!(payload, 10, "${Lyn.len(tasks).to_str()} tasks")
+    var $given = []
+    for t in Lyn.items(tasks) {
+        who = Db.one!("SELECT u.id, u.name FROM users u LEFT JOIN tasks t ON t.assignee_id = u.id AND t.column_id IN (SELECT id FROM columns WHERE NOT is_done) WHERE u.capacity > 0 GROUP BY u.id ORDER BY COALESCE(SUM(t.points), 0) * 1.0 / u.capacity, u.id LIMIT 1", [])
+        _ = Db.exec!("UPDATE tasks SET assignee_id = ? WHERE id = ? AND assignee_id IS NULL", [who.get("id"), t.get("id")])
+        $given = $given.append("${t.get("code").to_str()} for ${who.get("name").to_str()}")
+    }
+    Live.publish!("board", Lyn.null_val)
+    step!(payload, 100, "done")
+    Lyn.obj([("text", Lyn.str(if $given.is_empty() { "Every task had somebody." } else { Str.join_with($given, ", ") }))])
+}
+
+# @Rpc
+# @Permission("reports.export", label="Export a project", group="Reports")
+# @RateLimit(10, 60)
+export! : {} => Val
+export! = |{}| start!("export")
+
+# Texts that a spreadsheet would take for a formula get a ' in front
+cell : Val -> Str
+cell = |v| {
+    t = v.to_str()
+    safe = if ["=", "+", "-", "@"].any(|c| t.starts_with(c)) { "'${t}" } else { t }
+    "\"${Str.join_with(safe.split_on("\""), "\"\"")}\""
+}
+
+# @Job("export")
+export_job! : Val => Val
+export_job! = |payload| {
+    rows = Db.query!("SELECT t.code, t.title, c.name AS column_name, s.name AS sprint, t.priority, t.points, u.name AS assignee, t.due, t.labels FROM tasks t JOIN columns c ON c.id = t.column_id LEFT JOIN sprints s ON s.id = t.sprint_id LEFT JOIN users u ON u.id = t.assignee_id WHERE t.project_id = ? ORDER BY t.id", [payload.get("project")])
+    step!(payload, 50, "${Lyn.len(rows).to_str()} tasks read")
+    names = ["code", "title", "column_name", "sprint", "priority", "points", "assignee", "due", "labels"]
+    lines = Lyn.items(rows).map(|r| Str.join_with(names.map(|n| cell(r.get(n))), ","))
+    path = "exports/${LynCrypto.random_hex!(16)}.csv"
+    _ = Storage.put!(path, Str.join_with([Str.join_with(names, ",")].concat(lines), "\r\n"))
+    step!(payload, 100, "written")
+    Lyn.obj([("text", Lyn.str("${Lyn.len(rows).to_str()} tasks")), ("file", Lyn.str(path))])
+}
+
+# Only who asked for it gets the file
+# @Route("GET", "/exports/{id}")
+# @Permission("reports.export")
+exported! : {} => Val
+exported! = |{}| {
+    job = Db.one!("SELECT result FROM lyn_jobs WHERE id = ? AND type = 'export' AND status = 'completed' AND owner_id = ?", [Lyn.int(Lyn.str(Http.param!("id")).to_i64(0)), Lyn.str(Auth.user!({}).get("id").to_str())])
+    text = Storage.get!(Lyn.get_str(Lyn.parse_json(job.get("result").to_str()), "file", "none"))
+    if text.is_null() { return Lyn.throw!(404, "This export isn't there.") }
+    Http.set_header!("Content-Disposition", "attachment; filename=\"tasks.csv\"")
+    Http.respond!(200, "text/csv; charset=utf-8", text.to_str())
+}
+
+# ---- What is late, by mail ----
+
+late_text! : {} => Str
+late_text! = |{}| {
+    late = Db.query!("SELECT t.code, t.title, t.due, COALESCE(u.name, 'nobody') AS who FROM tasks t JOIN columns c ON c.id = t.column_id LEFT JOIN users u ON u.id = t.assignee_id WHERE NOT c.is_done AND t.due <> '' AND t.due < date('now') ORDER BY t.due", [])
+    if late.is_empty() { return "Nothing is late." }
+    Str.join_with(Lyn.items(late).map(|t| "${t.get("code").to_str()} ${t.get("title").to_str()}, due ${t.get("due").to_str()}, ${t.get("who").to_str()}"), "\n")
+}
+
+# To the people who lead, not to an address that somebody types
+# @Rpc
+# @Permission("reports.mail", label="Send what is late to the leads", group="Reports")
+# @RateLimit(5, 60)
+digest! : {} => Val
+digest! = |{}| start!("digest")
+
+# @Job("digest")
+digest_job! : Val => Val
+digest_job! = |payload| {
+    text = late_text!({})
+    leads = Db.query!("SELECT email FROM users WHERE role IN ('admin', 'lead') ORDER BY id", [])
+    for l in Lyn.items(leads) {
+        if Mail.send!(l.get("email").to_str(), "What is late", text) { _ = Db.insert!("INSERT INTO digests (email, body) VALUES (?, ?)", [l.get("email"), Lyn.str(text)]) }
+    }
+    if payload.has_key("user") { step!(payload, 100, "sent") }
+    Lyn.obj([("text", Lyn.str("Sent to ${Lyn.len(leads).to_str()} people"))])
+}
+
+# @Schedule("0 8 * * 1-5")
+every_morning! : {} => {}
+every_morning! = |{}| {
+    _ = Queue.push!("digest", Lyn.obj([]))
+    {}
+}
+
+# ---- Insights ----
+
+# @Rpc
+# @Permission("reports.see", label="See the insights", group="Reports")
+insights! : {} => Val
+insights! = |{}| {
+    here = [Lyn.int(Board.project_id!({}))]
+    Lyn.obj([
+        ("priorities", Db.query!("SELECT t.priority AS name, COUNT(*) AS n FROM tasks t JOIN columns c ON c.id = t.column_id WHERE t.project_id = ? AND NOT c.is_done GROUP BY t.priority ORDER BY CASE t.priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END", here)),
+        ("columns", Db.query!("SELECT c.name, COUNT(t.id) AS n, COALESCE(SUM(t.points), 0) AS points FROM columns c LEFT JOIN tasks t ON t.column_id = c.id WHERE c.project_id = ? GROUP BY c.id ORDER BY c.position", here)),
+        ("activity", Db.query!("SELECT a.id, a.what, a.at, u.name FROM activity a LEFT JOIN users u ON u.id = a.user_id WHERE a.project_id = ? ORDER BY a.id DESC LIMIT 30", here)),
+        ("digest", Db.one!("SELECT email, body, at FROM digests ORDER BY id DESC LIMIT 1", [])),
+    ])
+}
+
+# @Rpc
+# @Auth
+team! : {} => Val
+team! = |{}| Db.query!("SELECT u.id, u.name, substr(u.name, 1, 1) || substr(u.name, instr(u.name, ' ') + 1, 1) AS initials, u.title, u.color, u.capacity, COALESCE(SUM(CASE WHEN c.is_done = 0 THEN t.points END), 0) AS points, COALESCE(SUM(CASE WHEN c.is_done THEN t.points END), 0) AS done, COUNT(CASE WHEN c.is_done = 0 THEN 1 END) AS tasks, COUNT(CASE WHEN c.is_done = 0 AND t.priority = 'urgent' THEN 1 END) AS urgent FROM users u LEFT JOIN tasks t ON t.assignee_id = u.id LEFT JOIN columns c ON c.id = t.column_id GROUP BY u.id ORDER BY u.name", [])
+
+# ---- For the Admin Console ----
+
+# @Admin(title="At a glance", type="stats", group="Boards", order=1)
+# @Permission("admin.access")
+glance! : {} => Val
+glance! = |{}| Db.one!("SELECT (SELECT COUNT(*) FROM projects) AS projects, (SELECT COUNT(*) FROM tasks) AS tasks, (SELECT COUNT(*) FROM tasks t JOIN columns c ON c.id = t.column_id WHERE NOT c.is_done AND t.due <> '' AND t.due < date('now')) AS late, (SELECT COUNT(*) FROM users) AS people", [])
+
+# @Admin(title="All tasks", type="table", group="Boards", order=2)
+# @Permission("admin.access")
+all_tasks! : {} => Val
+all_tasks! = |{}| Db.query!("SELECT t.code, t.title, c.name AS column_name, t.priority, t.points, u.name AS who, t.due FROM tasks t JOIN columns c ON c.id = t.column_id LEFT JOIN users u ON u.id = t.assignee_id ORDER BY t.id DESC LIMIT 500", [])
+
+# @Admin(title="What happened", type="log", group="Boards", order=3)
+# @Permission("admin.access")
+happened! : {} => Val
+happened! = |{}| Db.query!("SELECT a.at, u.name, a.what FROM activity a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 200", [])

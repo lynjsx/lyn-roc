@@ -1,0 +1,66 @@
+# Who works here. Wages and limits are for who may see wages; for others they aren't even in the answer
+# @Rpc
+# @Auth
+list! : {} => Val
+list! = |{}| {
+    see = Lyn.bool(Auth.is_allowed!("wages.see"))
+    Db.query!("SELECT u.id, u.name, u.title, u.skills, u.active, u.department_id, d.name AS department, d.color, CASE WHEN ?1 THEN u.email END AS email, CASE WHEN ?1 THEN u.role END AS role, CASE WHEN ?1 THEN u.wage_cents / 100.0 END AS wage, CASE WHEN ?1 THEN printf('%.2f', u.wage_cents / 100.0) END AS wage_text, CASE WHEN ?1 THEN u.max_hours END AS max_hours FROM users u JOIN departments d ON d.id = u.department_id WHERE u.active OR ?1 ORDER BY u.active DESC, u.name", [see])
+}
+
+done! : Str => Val
+done! = |what| {
+    Roster.note!(what)
+    Live.publish!("roster", Lyn.null_val)
+    list!({})
+}
+
+# A new one with id 0, and then with a first password. form: id, name, email, title, department_id, role, wage, max_hours, skills, password
+# @Rpc
+# @Permission("people.edit", label="Change who works here", group="Roster")
+save! : Val => Val
+save! = |form| {
+    me = Auth.user!({})
+    id = Lyn.get_int(form, "id", 0)
+    name = Lyn.get_str(form, "name", "").trim()
+    email = Lyn.get_str(form, "email", "").trim().with_ascii_lowercased()
+    role = Lyn.get_str(form, "role", "staff")
+    skills = Lyn.get_str(form, "skills", "").trim()
+    wage = Val.trunc(form.get("wage").to_f64(0) * 100 + 0.5, 0)
+    hours = Lyn.get_int(form, "max_hours", 40)
+    password = Lyn.get_str(form, "password", "")
+    if name.is_empty() or name.count_utf8_bytes() > 100 or email.count_utf8_bytes() > 200 or !email.contains("@") or skills.count_utf8_bytes() > 200 { return Lyn.throw!(422, "A name and an address, please.") }
+    if !["staff", "manager"].contains(role) or wage < 0 or wage > 100000 or hours < 1 or hours > 60 { return Lyn.throw!(422, "A wage up to 1000 an hour, and 1 to 60 hours a week.") }
+    if Db.one!("SELECT 1 FROM departments WHERE id = ?", [form.get("department_id")]).is_null() { return Lyn.throw!(422, "Which department?") }
+    if !Db.one!("SELECT 1 FROM users WHERE email = ? AND id <> ?", [Lyn.str(email), Lyn.int(id)]).is_null() { return Lyn.throw!(422, "This address is taken.") }
+    values = [Lyn.str(name), Lyn.str(email), Lyn.str(Lyn.get_str(form, "title", "").trim()), form.get("department_id"), Lyn.str(role), Lyn.int(wage), Lyn.int(hours), Lyn.str(skills)]
+    if id == 0 {
+        if password.count_utf8_bytes() < 10 { return Lyn.throw!(422, "The password needs 10 characters or more.") }
+        _ = Db.insert!("INSERT INTO users (name, email, title, department_id, role, wage_cents, max_hours, skills, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", values.append(Lyn.str(Auth.hash_password!(password))))
+        return done!("added ${name}")
+    }
+    was = Db.one!("SELECT role, wage_cents FROM users WHERE id = ?", [Lyn.int(id)])
+    if was.is_null() { return Lyn.throw!(404, "This person is gone.") }
+    if Lyn.int(id) == me.get("id") and (was.get("wage_cents").to_i64(0) != wage or was.get("role").to_str() != role) { return Lyn.throw!(403, "Not your own wage or role. Ask a colleague.") }
+    _ = Db.exec!("UPDATE users SET name = ?, email = ?, title = ?, department_id = ?, role = ?, wage_cents = ?, max_hours = ?, skills = ? WHERE id = ?", values.append(Lyn.int(id)))
+    done!("changed ${name}")
+}
+
+# Without a password that fits, every session ends and nobody signs in. Shifts that are to come are free again
+# @Rpc
+# @Permission("people.edit")
+leave! : I64 => Val
+leave! = |id| {
+    if Lyn.int(id) == Auth.user!({}).get("id") { return Lyn.throw!(403, "Not yourself.") }
+    if Db.exec!("UPDATE users SET active = 0, password_hash = '-' WHERE id = ? AND active", [Lyn.int(id)]) != 1 { return Lyn.throw!(404, "This person is gone.") }
+    _ = Db.exec!("UPDATE shifts SET user_id = NULL WHERE user_id = ? AND day >= date('now')", [Lyn.int(id)])
+    done!("person ${id.to_str()} left")
+}
+
+# @Rpc
+# @Permission("people.edit")
+back! : I64, Str => Val
+back! = |id, password| {
+    if password.count_utf8_bytes() < 10 { return Lyn.throw!(422, "The password needs 10 characters or more.") }
+    if Db.exec!("UPDATE users SET active = 1, password_hash = ? WHERE id = ? AND NOT active", [Lyn.str(Auth.hash_password!(password)), Lyn.int(id)]) != 1 { return Lyn.throw!(404, "This person is here.") }
+    done!("person ${id.to_str()} is back")
+}

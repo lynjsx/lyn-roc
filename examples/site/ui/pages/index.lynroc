@@ -1,0 +1,12 @@
+# @Page("/")
+Index! : Val => Html
+Index! = |_props| {
+    Lyn.page_title!("Tea shop")
+    query = State.use!("query", "")
+    <section>
+        <h1>Welcome</h1>
+        <p>Tea, and things to make it in.</p>
+        <input value={query} onInput={|e| { $query = e.target.value }} placeholder="Search products" />
+        <button type="button" onClick={|| navigate("/products?q=${encodeURIComponent(query)}")}>Search</button>
+    </section>
+}

@@ -1,0 +1,11 @@
+# A field of a form with its label and its error:
+# <FormField name="email" label="Email" type="email" value={email} error={email_error} />
+FormField! : Val => Html
+FormField! = |props| {
+    error = Lyn.get_str(props, "error", "")
+    <label class="form-field">
+        <span>{props.get("label")}</span>
+        <input name={props.get("name")} type={Lyn.get_str(props, "type", "text")} value={props.get("value")} aria-invalid={if error == "" { "false" } else { "true" }} />
+        {if error == "" { "" } else { <small class="form-error" role="alert">{error}</small> }}
+    </label>
+}

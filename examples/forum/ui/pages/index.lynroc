@@ -1,0 +1,76 @@
+# @Page("/")
+Index! : Val => Html
+Index! = |_props| {
+    Lyn.page_title!("Forum")
+    category = Http.query!("category")
+    words = Http.query!("q")
+    asked = Lyn.as_int(Lyn.str(Http.query!("page")), 1)
+    page = if asked < 1 or asked > 10000 { 1 } else { asked }
+    tag = Http.query!("tag")
+    order = Http.query!("order")
+    found = Forum.threads!(category, words, tag, order, page).items()
+    more = found.len() > 20
+    link = |n| "/?category=${percent(category)}&q=${percent(words)}&tag=${percent(tag)}&order=${percent(order)}&page=${n.to_str()}"
+    <div>
+        <div class="page-head"><h1>{if tag != "" { "Threads about ${tag}" } else if words == "" { "Threads" } else { "Threads with \"${words}\"" }}</h1><Fresh /></div>
+        <nav class="tabs"><a class={if category == "" { "tab on" } else { "tab" }} href="/">All</a>
+            {Db.query!("SELECT slug, name FROM categories ORDER BY id", []).map(|c| <a class={if c.get("slug") == Lyn.str(category) { "tab on" } else { "tab" }} href={"/?category=${c.get("slug").to_str()}"}>{c.get("name")}</a>)}
+        </nav>
+        <nav class="filters"><a class={if order == "" { "tab on" } else { "tab" }} href="/">Newest talk</a><a class={if order == "votes" { "tab on" } else { "tab" }} href="/?order=votes">Most votes</a><a class={if order == "open" { "tab on" } else { "tab" }} href="/?order=open">Without an answer that helped</a></nav>
+        {if found.is_empty() { <div class="empty">Nothing here.</div> } else { "" }}
+        <ul class="thread-list">{found.take_first(20).map(|t| <li class="thread-row">
+            <div class="thread-votes">{t.get("votes")}<span class="thread-votes-label">votes</span></div>
+            <div class={if t.get("solution_id").is_null() { "thread-replies" } else { "thread-replies solved" }}>{t.get("replies")}<span class="thread-votes-label">replies</span></div>
+            <div><div class="thread-title-line"><a class="thread-title" href={"/t/${t.get("id").to_str()}"}>{t.get("title")}</a>{if t.get("pinned").truthy() { <span class="flair">on top</span> } else { "" }}{if t.get("locked").truthy() { <span class="flair">closed</span> } else { "" }}{if t.get("poll").truthy() { <span class="flair">poll</span> } else { "" }}</div>
+                <div class="thread-meta"><Category slug={t.get("slug")} name={t.get("category")} color={t.get("color")} /><span class="thread-by">{t.get("writer")}</span>{Lyn.coalesce(t.get("tags"), "").to_str().split_on(" ").keep_if(|g| g != "").map(|g| <a class="tag" href={"/?tag=${g}"}>{g}</a>)}</div></div>
+            <div class="thread-side">{t.get("last")}</div>
+        </li>)}</ul>
+        <nav class="pagination">{if page > 1 { <a class="page-link" href={link(page - 1)}>Before</a> } else { "" }}{if more { <a class="page-link" href={link(page + 1)}>Next</a> } else { "" }}</nav>
+    </div>
+}
+
+# Text as a part of an address
+percent : Str -> Str
+percent = |text| {
+    hex = "0123456789ABCDEF".to_utf8()
+    var $out = []
+    for b in text.to_utf8() {
+        if (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) { $out = $out.append(b) } else { $out = $out.append(37).append(hex.get((b // 16).to_u64()) ?? 48).append(hex.get((b % 16).to_u64()) ?? 48) }
+    }
+    Str.from_utf8_lossy($out)
+}
+
+Fresh! : Val => Html
+Fresh! = |_props| {
+    now = Forum.count!({})
+    seen = State.use!("seen", now)
+    count = State.live!("count", "forum", now, "Forum.count")
+    <span class="fresh">{if count > seen { <a href="/">There are new posts</a> } else { "" }}</span>
+}
+
+# @Page("/new")
+# @Permission("forum.write")
+New! : Val => Html
+New! = |_props| {
+    Lyn.page_title!("New thread")
+    categories = Db.query!("SELECT id, name FROM categories ORDER BY id", [])
+    category = State.use!("category", 1)
+    title = State.use!("title", "")
+    body = State.use!("body", "")
+    tags = State.use!("tags", "")
+    question = State.use!("question", "")
+    options = State.use!("options", "")
+    similar = State.use!("similar", [])
+    <div class="content-narrow"><div class="page-head"><h1>New thread</h1></div>
+        <form class="stack card" onSubmit={|e| { e.preventDefault(); id = Forum.open!(category, title, body, { tags: tags, question: question, options: options }); navigate("/t/${id}") }}>
+            <label class="field"><span>Where</span><select class="input" value={category} onChange={|e| { $category = e.target.value.to_i64(0) }}>{categories.map(|c| <option value={c.get("id")}>{c.get("name")}</option>)}</select></label>
+            <label class="field"><span>Title</span><input class="input" name="title" value={title} maxlength="200" onInput={|e| { $title = e.target.value }} onChange={|e| { $similar = Forum.similar!(e.target.value) }} required /></label>
+            {if similar.is_empty() { "" } else { <div class="similar"><div class="similar-head">Perhaps it is here already</div>{similar.map(|t| <p key={t.get("id")}><a href={"/t/${t.get("id").to_str()}"}>{t.get("title")}</a></p>)}</div> }}
+            <label class="field"><span>What is it about?</span><textarea class="input" rows="8" value={body} onInput={|e| { $body = e.target.value }} required></textarea></label>
+            <label class="field"><span>Tags, three at most, with commas between</span><input class="input" name="tags" value={tags} onInput={|e| { $tags = e.target.value }} /></label>
+            <details><summary>With a poll</summary><label class="field"><span>Question</span><input class="input" name="question" maxlength="200" value={question} onInput={|e| { $question = e.target.value }} /></label>
+                <label class="field"><span>Answers, one on each line</span><textarea class="input" name="options" rows="4" value={options} onInput={|e| { $options = e.target.value }}></textarea></label></details>
+            <button type="submit" class="btn btn-primary">Open it</button>
+        </form>
+    </div>
+}

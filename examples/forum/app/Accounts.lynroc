@@ -1,0 +1,48 @@
+# @Init
+start! : {} => {}
+start! = |{}| {
+    Auth.grant!("writer", ["forum.write"])
+    Auth.grant!("moderator", ["forum.write", "forum.moderate", "admin.access"])
+    Live.allow!("forum", "public")
+    Live.allow!("user:*", "owner")
+    Live.allow!("moderators", "forum.moderate")
+    if Db.scalar!("SELECT COUNT(*) FROM sqlite_master WHERE name = 'users'", []) == 0 {
+        Lyn.log!("There are no tables yet. Run: lynroc migrate")
+        return {}
+    }
+    if Db.scalar!("SELECT COUNT(*) FROM users WHERE password_hash = ''", []) == 0 { return {} }
+    given = Env.get!("DEMO_PASSWORD", "")
+    password = if given == "" { LynCrypto.random_hex!(6) } else { given }
+    _ = Db.exec!("UPDATE users SET password_hash = ? WHERE password_hash = ''", [Lyn.str(Auth.hash_password!(password))])
+    if given == "" { Lyn.log!("The password of all accounts is ${password}. Choose one with DEMO_PASSWORD in .env") }
+}
+
+# @Rpc
+# @Public
+# @RateLimit(10, 60)
+sign_in! : Str, Str => Bool
+sign_in! = |email, password| {
+    user = Db.one!("SELECT * FROM users WHERE email = ?", [Lyn.str(email.trim().with_ascii_lowercased())])
+    if !Auth.verify_password!(password, user.get("password_hash")) { return Lyn.throw!(422, "Wrong address or password.") }
+    Auth.login!(user)
+    True
+}
+
+# @Rpc
+# @Public
+sign_out! : {} => {}
+sign_out! = |{}| Auth.logout!({})
+
+# @Rpc
+# @Public
+# @RateLimit(5, 300)
+sign_up! : Str, Str, Str => Bool
+sign_up! = |name, email, password| {
+    address = email.trim().with_ascii_lowercased()
+    if name.trim().is_empty() or name.count_utf8_bytes() > 40 or address.count_utf8_bytes() > 200 or !address.contains("@") or !name.trim().to_utf8().all(Markdown.is_name) { return Lyn.throw!(422, "A name of letters, digits, - and _, and an address, please.") }
+    if password.count_utf8_bytes() < 10 { return Lyn.throw!(422, "The password needs 10 characters or more.") }
+    if !Db.one!("SELECT 1 FROM users WHERE email = ? OR name = ?", [Lyn.str(address), Lyn.str(name.trim())]).is_null() { return Lyn.throw!(422, "This name or address is taken.") }
+    id = Db.insert!("INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)", [Lyn.str(name.trim()), Lyn.str(address), Lyn.str(Auth.hash_password!(password))])
+    Auth.login!(Db.one!("SELECT * FROM users WHERE id = ?", [Lyn.int(id)]))
+    True
+}

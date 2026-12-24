@@ -1,0 +1,18 @@
+# @Layout
+Layout! : Val => Html
+Layout! = |props| {
+    Lyn.page_stylesheet!("/site.css")
+    dark = State.use!("dark", False)
+    cart = State.context!("cart", "cart", 0)
+    <div class={if dark.truthy() { "site dark" } else { "site" }}>
+        <nav>
+            <a href="/">Home</a>
+            <a href="/products">Products</a>
+            <a href="/about">About</a>
+            <span class="spacer"></span>
+            <span class="cart">Cart: {cart}</span>
+            <button type="button" onClick={|| { $dark = !dark }}>Theme</button>
+        </nav>
+        <main>{props.get("children")}</main>
+    </div>
+}

@@ -1,0 +1,13 @@
+/build/
+/bin/lynroc
+/node_modules/
+.lyn-cache/
+.DS_Store
+# An app's own data and secrets
+/examples/*/database/*.sqlite*
+/examples/*/storage/
+/examples/*/build/
+.env
+.env.*
+!.env.example
+/platform/targets/

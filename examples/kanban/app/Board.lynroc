@@ -1,0 +1,245 @@
+# Which project the visitor looks at; it stays in the session
+project_id! : {} => I64
+project_id! = |{}| Auth.session_get!("project").to_i64(1)
+
+choose! : Str => {}
+choose! = |code| {
+    id = Db.scalar!("SELECT id FROM projects WHERE code = ?", [Lyn.str(code)])
+    if !id.is_null() { Auth.session_set!("project", id) }
+}
+
+project! : {} => Val
+project! = |{}| Db.one!("SELECT id, code, name, color FROM projects WHERE id = ?", [Lyn.int(project_id!({}))])
+
+# @Rpc
+# @Auth
+load! : {} => Val
+load! = |{}| {
+    here = [Lyn.int(project_id!({}))]
+    Lyn.obj([
+        ("columns", Db.query!("SELECT id, name, color, wip, is_done FROM columns WHERE project_id = ? ORDER BY position", here)),
+        ("tasks", Lyn.arr(Db.query!("SELECT t.id, t.column_id, t.sprint_id, t.code, t.title, t.about, t.priority, t.kind, t.points, t.assignee_id, t.due, u.name AS who, u.color AS who_color, (SELECT COUNT(*) FROM comments c WHERE c.task_id = t.id) AS comments, t.labels, (SELECT COUNT(*) FROM checks k WHERE k.task_id = t.id) AS checks, (SELECT COUNT(*) FROM checks k WHERE k.task_id = t.id AND k.done) AS checked, (SELECT COUNT(*) FROM files f WHERE f.task_id = t.id) AS files, t.due <> '' AND t.due < date('now') AS late FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id WHERE t.project_id = ? ORDER BY t.position, t.id", here).map(|t| t.set("tags", Lyn.arr(t.get("labels").to_str().split_on(", ").map(|l| Lyn.str(l))))))),
+    ])
+}
+
+# What happened, for the page Insights
+note! : Str => {}
+note! = |what| {
+    _ = Db.insert!("INSERT INTO activity (project_id, user_id, what) VALUES (?, ?, ?)", [Lyn.int(project_id!({})), Auth.user!({}).get("id"), Lyn.str(what)])
+    {}
+}
+
+done! : {} => Val
+done! = |{}| {
+    Live.publish!("board", Lyn.null_val)
+    load!({})
+}
+
+# The task, when it is one of the visitor's project
+task! : I64 => Val
+task! = |id| {
+    t = Db.one!("SELECT * FROM tasks WHERE id = ? AND project_id = ?", [Lyn.int(id), Lyn.int(project_id!({}))])
+    if t.is_null() { return Lyn.throw!(404, "This task is gone.") }
+    t
+}
+
+title : Str -> Try(Str, [BadTitle])
+title = |text| {
+    t = text.trim()
+    if t.is_empty() or t.count_utf8_bytes() > 200 { Err(BadTitle) } else { Ok(t) }
+}
+
+# @Rpc
+# @Permission("tasks.edit", label="Add and change tasks", group="Tasks")
+add! : I64, Str => Val
+add! = |column_id, text| {
+    match title(text) {
+        Err(BadTitle) => Lyn.throw!(422, "A task has a title of at most 200 characters.")
+        Ok(t) => {
+            here = Lyn.int(project_id!({}))
+            if Db.scalar!("SELECT COUNT(*) FROM columns WHERE id = ? AND project_id = ?", [Lyn.int(column_id), here]) == 0 { return Lyn.throw!(404, "This column is gone.") }
+            _ = Db.transaction!(|{}| {
+                p = Db.one!("SELECT code, next_number FROM projects WHERE id = ?", [here])
+                _ = Db.exec!("UPDATE projects SET next_number = next_number + 1 WHERE id = ?", [here])
+                code = "${p.get("code").to_str()}-${p.get("next_number").to_str()}"
+                note!("added ${code}")
+                _ = Db.exec!("INSERT INTO tasks (project_id, column_id, code, title, position) VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE column_id = ?))",
+                    [here, Lyn.int(column_id), Lyn.str(code), Lyn.str(t), Lyn.int(column_id)])
+                if True { Ok({}) } else { Err(Never) }
+            })
+            done!({})
+        }
+    }
+}
+
+# Puts a task into a column, in front of another one, or at the end with 0
+# @Rpc
+# @Permission("tasks.edit")
+move! : I64, I64, I64 => Val
+move! = |id, column_id, before| {
+    task = task!(id)
+    column = Db.one!("SELECT name FROM columns WHERE id = ? AND project_id = ?", [Lyn.int(column_id), Lyn.int(project_id!({}))])
+    if column.is_null() { return Lyn.throw!(404, "This column is gone.") }
+    if task.get("column_id").to_i64(0) != column_id { note!("moved ${task.get("code").to_str()} to ${column.get("name").to_str()}") }
+    _ = Db.transaction!(|{}| {
+        others = Db.query!("SELECT id FROM tasks WHERE column_id = ? AND id <> ? ORDER BY position, id", [Lyn.int(column_id), Lyn.int(id)]).map(|t| t.get("id").to_i64(0))
+        order = if others.contains(before) { others.fold([], |l, x| if x == before { l.append(id).append(x) } else { l.append(x) }) } else { others.append(id) }
+        var $n = 0.I64
+        for x in order {
+            $n = $n + 1
+            _ = Db.exec!("UPDATE tasks SET column_id = ?, position = ? WHERE id = ?", [Lyn.int(column_id), Lyn.int($n), Lyn.int(x)])
+        }
+        if True { Ok({}) } else { Err(Never) }
+    })
+    done!({})
+}
+
+# @Rpc
+# @Permission("tasks.edit")
+save! : I64, Val => Val
+save! = |id, form| {
+    was = task!(id)
+    labels = Str.join_with(Lyn.get_str(form, "labels", "").split_on(",").map(|l| l.trim()).keep_if(|l| !l.is_empty()), ", ")
+    if labels.count_utf8_bytes() > 200 { return Lyn.throw!(422, "These are too many labels.") }
+    one_of = |field, list, other| { v = Lyn.get_str(form, field, other)
+        if list.contains(v) { v } else { other } }
+    points = Lyn.get_int(form, "points", 0)
+    match title(Lyn.get_str(form, "title", "")) {
+        Err(BadTitle) => Lyn.throw!(422, "A task has a title of at most 200 characters.")
+        Ok(t) => {
+            if points < 0 or points > 40 { return Lyn.throw!(422, "0 to 40 points, please.") }
+            if Lyn.get_str(form, "about", "").count_utf8_bytes() > 5000 { return Lyn.throw!(422, "This description is too long.") }
+            who = Db.scalar!("SELECT id FROM users WHERE id = ?", [form.get("assignee_id")])
+            sprint = Db.scalar!("SELECT id FROM sprints WHERE id = ? AND project_id = ?", [form.get("sprint_id"), Lyn.int(project_id!({}))])
+            _ = Db.exec!("UPDATE tasks SET title = ?, about = ?, priority = ?, kind = ?, points = ?, assignee_id = ?, sprint_id = ?, due = COALESCE(date(?), ''), labels = ? WHERE id = ?",
+                [Lyn.str(t), Lyn.str(Lyn.get_str(form, "about", "")), Lyn.str(one_of("priority", ["urgent", "high", "medium", "low"], "medium")), Lyn.str(one_of("kind", ["feature", "bug", "chore", "spike"], "feature")),
+                 Lyn.int(points), who, sprint, Lyn.str(Lyn.get_str(form, "due", "")), Lyn.str(labels), Lyn.int(id)])
+            note!("changed ${was.get("code").to_str()}")
+            done!({})
+        }
+    }
+}
+
+# @Rpc
+# @Permission("tasks.delete", label="Delete tasks", group="Tasks")
+remove! : I64 => Val
+remove! = |id| {
+    task = task!(id)
+    files = Db.query!("SELECT path FROM files WHERE task_id = ?", [Lyn.int(id)])
+    for table in ["comments", "checks", "files"] { _ = Db.exec!("DELETE FROM ${table} WHERE task_id = ?", [Lyn.int(id)]) }
+    for f in Lyn.items(files) { _ = Storage.del!(f.get("path").to_str()) }
+    note!("deleted ${task.get("code").to_str()}")
+    _ = Db.exec!("DELETE FROM tasks WHERE id = ?", [Lyn.int(id)])
+    done!({})
+}
+
+# What the drawer of a task shows below its form
+# @Rpc
+# @Auth
+details! : I64 => Val
+details! = |id| {
+    _ = task!(id)
+    Lyn.obj([
+        ("comments", Db.query!("SELECT c.id, c.body, c.at, u.name, u.color FROM comments c JOIN users u ON u.id = c.user_id WHERE c.task_id = ? ORDER BY c.id", [Lyn.int(id)])),
+        ("checks", Db.query!("SELECT id, text, done FROM checks WHERE task_id = ? ORDER BY id", [Lyn.int(id)])),
+        ("files", Db.query!("SELECT f.id, f.name, f.size, f.at, u.name AS by FROM files f JOIN users u ON u.id = f.user_id WHERE f.task_id = ? ORDER BY f.id", [Lyn.int(id)])),
+    ])
+}
+
+changed! : I64 => Val
+changed! = |id| {
+    Live.publish!("board", Lyn.null_val)
+    details!(id)
+}
+
+# @Rpc
+# @Permission("tasks.edit")
+# @RateLimit(30, 60)
+comment! : I64, Str => Val
+comment! = |id, text| {
+    _ = task!(id)
+    if text.trim().is_empty() or text.count_utf8_bytes() > 2000 { return Lyn.throw!(422, "A comment has 1 to 2000 characters.") }
+    _ = Db.exec!("INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)", [Lyn.int(id), Auth.user!({}).get("id"), Lyn.str(text.trim())])
+    changed!(id)
+}
+
+# @Rpc
+# @Permission("tasks.edit")
+check! : I64, Str => Val
+check! = |id, text| {
+    _ = task!(id)
+    if text.trim().is_empty() or text.count_utf8_bytes() > 200 { return Lyn.throw!(422, "What has to be done? At most 200 characters.") }
+    if Db.scalar!("SELECT COUNT(*) FROM checks WHERE task_id = ?", [Lyn.int(id)]) >= 50 { return Lyn.throw!(422, "This list is long enough.") }
+    _ = Db.exec!("INSERT INTO checks (task_id, text) VALUES (?, ?)", [Lyn.int(id), Lyn.str(text.trim())])
+    changed!(id)
+}
+
+# @Rpc
+# @Permission("tasks.edit")
+tick! : I64, I64 => Val
+tick! = |id, check_id| {
+    _ = task!(id)
+    _ = Db.exec!("UPDATE checks SET done = NOT done WHERE id = ? AND task_id = ?", [Lyn.int(check_id), Lyn.int(id)])
+    changed!(id)
+}
+
+# ---- Files of a task ----
+
+# @Route("POST", "/tasks/{id}/files")
+# @Permission("tasks.edit")
+# @RateLimit(20, 60)
+upload! : {} => Val
+upload! = |{}| {
+    task = task!(Lyn.str(Http.param!("id")).to_i64(0))
+    file = Http.files!({}).at(0)
+    if file.is_null() or file.get("size") == 0 { return Lyn.throw!(422, "Choose a file.") }
+    if file.get("size") > 5000000 { return Lyn.throw!(413, "At most 5 MB, please.") }
+    path = "tasks/${LynCrypto.random_hex!(16)}"
+    if !Storage.put_upload!(path, file) { return Lyn.throw!(422, "This kind of file can't be stored.") }
+    _ = Db.insert!("INSERT INTO files (task_id, user_id, name, path, size) VALUES (?, ?, ?, ?, ?)", [task.get("id"), Auth.user!({}).get("id"), Lyn.str(file.get("name").to_str()), Lyn.str(path), file.get("size")])
+    note!("added a file to ${task.get("code").to_str()}")
+    Live.publish!("board", Lyn.null_val)
+    Http.redirect!("/?task=${task.get("id").to_str()}")
+}
+
+# An address that opens it for a minute, for who may see the task
+# @Route("GET", "/files/{id}")
+# @Auth
+file! : {} => Val
+file! = |{}| {
+    f = Db.one!("SELECT path FROM files WHERE id = ?", [Lyn.int(Lyn.str(Http.param!("id")).to_i64(0))])
+    if f.is_null() { return Lyn.throw!(404, "This file is gone.") }
+    Http.redirect!(Storage.url!(f.get("path").to_str(), 60))
+}
+
+# ---- Columns ----
+
+# A new one with 0. form: name, color, wip (0 is no limit)
+# @Rpc
+# @Permission("columns.edit", label="Change columns and their limits", group="Board")
+column! : I64, Val => Val
+column! = |id, form| {
+    here = Lyn.int(project_id!({}))
+    name = Lyn.get_str(form, "name", "").trim()
+    color = Lyn.get_str(form, "color", "")
+    wip = Lyn.get_int(form, "wip", 0)
+    if name.is_empty() or name.count_utf8_bytes() > 40 { return Lyn.throw!(422, "A column has a name of at most 40 characters.") }
+    if wip < 0 or wip > 50 { return Lyn.throw!(422, "0 to 50, please; 0 is no limit.") }
+    if !["#64748b", "#3b82f6", "#f59e0b", "#8b5cf6", "#10b981", "#ec4899"].contains(color) { return Lyn.throw!(422, "Choose one of the colours.") }
+    done = if id == 0 { Db.exec!("INSERT INTO columns (project_id, name, color, wip, position) SELECT ?1, ?2, ?3, ?4, COALESCE(MAX(position), 0) + 1 FROM columns WHERE project_id = ?1 HAVING COUNT(*) < 12", [here, Lyn.str(name), Lyn.str(color), Lyn.int(wip)]) } else { Db.exec!("UPDATE columns SET name = ?, color = ?, wip = ? WHERE id = ? AND project_id = ?", [Lyn.str(name), Lyn.str(color), Lyn.int(wip), Lyn.int(id), here]) }
+    if done == 0 { return Lyn.throw!(404, "This column is gone, or there are twelve already.") }
+    done!({})
+}
+
+# @Rpc
+# @Permission("columns.edit")
+drop_column! : I64 => Val
+drop_column! = |id| {
+    if Db.exec!("DELETE FROM columns WHERE id = ? AND project_id = ? AND NOT is_done AND NOT EXISTS (SELECT 1 FROM tasks WHERE column_id = columns.id)", [Lyn.int(id), Lyn.int(project_id!({}))]) == 0 { return Lyn.throw!(422, "Only an empty column can go, and not the last one.") }
+    done!({})
+}
+
+# @Route("GET", "/tasks.csv")
+# @Auth
+csv! : {} => Val
+csv! = |{}| Http.csv!("tasks.csv", Db.query!("SELECT t.code, t.title, c.name AS column_name, t.priority, t.kind, t.points, u.name AS assignee, t.due, t.labels FROM tasks t JOIN columns c ON c.id = t.column_id LEFT JOIN users u ON u.id = t.assignee_id WHERE t.project_id = ? ORDER BY t.id", [Lyn.int(project_id!({}))]))

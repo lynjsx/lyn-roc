@@ -1,0 +1,9 @@
+{
+  "name": "lyn-roc-dev",
+  "private": true,
+  "description": "Tools for working on Lyn Roc itself. Apps made with Lyn Roc don't need Node.",
+  "type": "module",
+  "devDependencies": {
+    "jsdom": "29.1.1"
+  }
+}

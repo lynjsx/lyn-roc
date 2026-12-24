@@ -1,0 +1,338 @@
+/* lynroc serve: a parent that keeps the socket, and a worker that has the app in it.
+ *
+ * The compiled app runs as machine code in the worker's own process. A crash in Roc ends one request; if the
+ * process itself goes wrong, only the worker ends: the parent still has the socket, starts another worker, and visitors who arrive in between wait a
+ * moment. In development a changed source file ends the worker the same way, and the next one has the new code. */
+#define _DARWIN_C_SOURCE
+#define _DEFAULT_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#include "lyn_serve.h"
+#include "lyn_activity.h"
+#include "lyn_core.h"
+#include "lyn_devtools.h"
+#include "lyn_project.h"
+#include "lyn_roc.h"
+#include "lyn_worker.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { EXIT_RELOAD = 90, EXIT_NO_START = 92, EXIT_STUCK = 93 };
+
+static volatile sig_atomic_t g_stop;
+static void on_stop(int sig) { (void)sig; g_stop = 1; }
+static void on_child(int sig) { (void)sig; }
+
+static void nap_ms(int ms) {
+    struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+}
+
+void lyn_print_errors(const LynVal *errors) {
+    for (size_t i = 0; i < lyn_arr_len(errors); i++) {
+        const LynVal *e = lyn_arr_get(errors, i);
+        const char *file = lyn_obj_get_str(e, "file", "");
+        if (*file) fprintf(stderr, "%s:%lld: ", file, (long long)lyn_obj_get_int(e, "line", 1));
+        fprintf(stderr, "%s [%s]\n", lyn_obj_get_str(e, "message", "error"), lyn_obj_get_str(e, "code", "ERROR"));
+    }
+}
+
+/* ---------------- Changed files ---------------- */
+
+static uint64_t mix(uint64_t h, const void *data, size_t n) {
+    for (const unsigned char *p = data; n--; p++) h = (h ^ *p) * 1099511628211ULL;
+    return h;
+}
+
+static uint64_t stamp(uint64_t h, const char *path, int depth) {
+    struct stat st;
+    if (stat(path, &st) != 0) return h;
+    if (!S_ISDIR(st.st_mode)) {
+#if defined(__APPLE__)
+        long ns = st.st_mtimespec.tv_nsec;
+#else
+        long ns = st.st_mtim.tv_nsec;
+#endif
+        int64_t v[3] = {(int64_t)st.st_mtime, ns, (int64_t)st.st_size};
+        return mix(mix(h, path, strlen(path)), v, sizeof(v));
+    }
+    DIR *dp = depth < 12 ? opendir(path) : NULL;
+    struct dirent *de;
+    uint64_t sum = 0; /* the order of the folder doesn't count */
+    while (dp && (de = readdir(dp)) != NULL) {
+        char full[PATH_MAX];
+        if (de->d_name[0] == '.' || snprintf(full, sizeof(full), "%s/%s", path, de->d_name) >= (int)sizeof(full)) continue;
+        sum += stamp(1469598103934665603ULL, full, depth + 1);
+    }
+    if (dp) closedir(dp);
+    return mix(h, &sum, sizeof(sum));
+}
+
+static uint64_t sources(const char *root) {
+    static const char *const W[] = {"ui", "app", "src", "lib", "lyn.json", ".env", "app.lynroc", "app.lroc", NULL};
+    uint64_t h = 1469598103934665603ULL;
+    for (int i = 0; W[i]; i++) {
+        char p[PATH_MAX];
+        if (snprintf(p, sizeof(p), "%s/%s", root, W[i]) < (int)sizeof(p)) h = stamp(h, p, 0);
+    }
+    /* what lyn.json names besides these */
+    LynPaths *pp = malloc(sizeof(LynPaths));
+    lyn_paths_resolve(root, NULL, pp, false);
+    for (size_t i = 0; i < pp->nsources; i++) h = stamp(h, pp->sources[i], 0);
+    if (pp->pages[0]) h = stamp(h, pp->pages, 0);
+    free(pp);
+    return h;
+}
+
+/* A copy of the database was put back: true once it is whole (two looks see the same) */
+typedef struct { bool there; uint64_t seen; } Replaced;
+static bool replaced(const LynDb *db, Replaced *before) {
+    uint64_t seen = 0;
+    bool there = lyn_db_look(db, &seen) > 0, whole = there && before->there && before->seen == seen;
+    before->there = there;
+    before->seen = seen;
+    return whole;
+}
+
+/* ---------------- The worker ---------------- */
+
+/* ready: a byte goes here when the app answers. alive: closed when the parent is gone. again: this isn't the first
+ * worker; in development an app that doesn't compile then shows its errors in the browser until it does. */
+static int worker(const char *dir, int listen_fd, int ready, int alive, bool again) {
+    uint64_t seen = sources(dir), last = seen;
+    LynVal *errors = NULL;
+    LynApp *app = lyn_app_load(dir, &errors);
+    if (!app) {
+        lyn_print_errors(errors);
+        app = again ? lyn_app_broken(dir, errors) : NULL;
+        lyn_free(errors);
+        if (!app) return EXIT_NO_START;
+    } else lyn_free(errors);
+    bool dev = !lyn_env_is_prod(&app->env);
+    lyn_activity_keep(app);
+    if (dev) { lyn_activity_renew(app); lyn_activity_prune(app); }
+    LynServer *srv = lyn_server_start_fd(app, listen_fd);
+    if (!srv) return EXIT_NO_START;
+    LynWorker *jobs = app->error_page || !strcmp(lyn_env_get(&app->env, "LYN_JOBS", "on"), "off") ? NULL : lyn_worker_start(app);
+    ssize_t w = write(ready, "k", 1);
+    (void)w;
+    close(ready);
+
+    int code = 0;
+    Replaced other = {0};
+    long most = strtol(lyn_env_get(&app->env, "LYN_MAX_SECONDS", "60"), NULL, 10);
+    if (most < 1 || most > 86400) most = 60;
+    while (!g_stop) {
+        if (lyn_roc_busy() > most) {
+            fprintf(stderr, "[lyn] one call of the app has taken more than %ld seconds (LYN_MAX_SECONDS), and nobody else gets an answer meanwhile: it is stopped\n", most);
+            _exit(EXIT_STUCK);
+        }
+        struct pollfd pf = {alive, POLLIN, 0};
+        if (poll(&pf, 1, 250) > 0) { char c; if (read(alive, &c, 1) <= 0) break; }
+        if (replaced(app->db, &other)) { code = EXIT_RELOAD; break; }
+        if (!dev) continue;
+        /* a file that is still being written: wait until two looks in a row see the same */
+        uint64_t now = sources(dir);
+        if (now != seen && now == last) { code = EXIT_RELOAD; break; }
+        last = now;
+    }
+    signal(SIGALRM, SIG_DFL);
+    alarm(15); /* what doesn't end by itself ends then */
+    lyn_studio_stop();
+    lyn_worker_stop(jobs);
+    lyn_server_stop(srv);
+    lyn_rt_lock(); /* nothing runs any more when the database closes */
+    lyn_db_close(app->db);
+    fflush(NULL);
+    return code;
+}
+
+/* ---------------- The parent ---------------- */
+
+static int why_ended(int status, char *out, size_t cap) {
+    if (WIFEXITED(status)) { snprintf(out, cap, "exit code %d", WEXITSTATUS(status)); return WEXITSTATUS(status); }
+    snprintf(out, cap, "%s", strsignal(WTERMSIG(status)));
+    return -1;
+}
+
+/* A shell often allows 256 open files; the connections alone may need as many */
+static void more_files(void) {
+    struct rlimit r;
+    const rlim_t want = 1024;
+    if (getrlimit(RLIMIT_NOFILE, &r) != 0 || r.rlim_cur >= want) return;
+    r.rlim_cur = r.rlim_max == RLIM_INFINITY || r.rlim_max > want ? want : r.rlim_max;
+    if (setrlimit(RLIMIT_NOFILE, &r) != 0) perror("setrlimit");
+}
+
+int lyn_serve(const char *root_dir, const char *host, int port) {
+    char dir[PATH_MAX], err[256], why[96];
+    int actual = 0, alive[2];
+    if (!realpath(root_dir, dir)) { fprintf(stderr, "There is no folder %s\n", root_dir); return 1; }
+    bool shared = lyn_server_port_is_shared(host, port);
+    int fd = lyn_server_listen(host, port, &actual, err, sizeof(err));
+    if (fd < 0) { fprintf(stderr, "%s\n", err); return 1; }
+    more_files();
+    if (shared) fprintf(stderr, "Another program answers on port %d at this computer's other addresses. Use --port to have one of your own\n", port);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_stop;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
+    sa.sa_handler = on_child; /* only so that it ends sigsuspend */
+    sigaction(SIGCHLD, &sa, NULL);
+    if (pipe(alive) != 0) { perror("pipe"); return 1; }
+    fcntl(alive[1], F_SETFD, FD_CLOEXEC);
+    fcntl(alive[0], F_SETFD, FD_CLOEXEC);
+
+    LynEnv env;
+    LynPaths *pp = malloc(sizeof(LynPaths));
+    lyn_paths_resolve(dir, NULL, pp, false);
+    lyn_env_init_in(&env, dir, pp->cache);
+    free(pp);
+    bool dev = !lyn_env_is_prod(&env);
+    lyn_env_free(&env);
+    bool first = true;
+    int wait_s = 0, crashed = 0;
+    while (!g_stop) {
+        int ready[2], status = 0;
+        if (pipe(ready) != 0) { perror("pipe"); return 1; }
+        fcntl(ready[1], F_SETFD, FD_CLOEXEC);
+        fflush(NULL);
+        pid_t pid = fork();
+        if (pid < 0) { perror("fork"); return 1; }
+        if (pid == 0) {
+            signal(SIGCHLD, SIG_DFL);
+            close(alive[1]);
+            close(ready[0]);
+            if (!first) lyn_paths_quiet(); /* the first worker has said which names are old */
+            int code = worker(dir, fd, ready[1], alive[0], dev && !first);
+            fflush(NULL);
+            _exit(code); /* worker exits cleanly */
+        }
+        close(ready[1]);
+        char c = 0;
+        ssize_t n;
+        while ((n = read(ready[0], &c, 1)) < 0 && errno == EINTR && !g_stop) {}
+        close(ready[0]);
+        time_t since = time(NULL);
+        if (n == 1 && first) {
+            char ver[80];
+            lyn_version_str(ver, sizeof(ver));
+            printf("%s\nListening on http://%s:%d%s\n", ver, strcmp(host, "0.0.0.0") == 0 ? "127.0.0.1" : host, actual,
+                   dev ? "  (development; Studio: /_lyn/studio, Admin: /_lyn/admin)" : "");
+            fflush(stdout);
+        }
+        bool told = false;
+        sigset_t hold, was; /* a signal between the look at g_stop and the wait must not be lost */
+        sigemptyset(&hold);
+        sigaddset(&hold, SIGINT); sigaddset(&hold, SIGTERM); sigaddset(&hold, SIGHUP); sigaddset(&hold, SIGCHLD);
+        sigprocmask(SIG_BLOCK, &hold, &was);
+        while (waitpid(pid, &status, WNOHANG) == 0) {
+            if (g_stop && !told) { kill(pid, SIGTERM); told = true; }
+            sigsuspend(&was);
+        }
+        sigprocmask(SIG_SETMASK, &was, NULL);
+        if (g_stop) break;
+        int code = why_ended(status, why, sizeof(why));
+        if (n != 1 && first) {
+            /* It has said what is wrong, unless it crashed. On macOS a process made by fork can crash while it loads the
+             * app's library, in the system's own code, rarely: then another one starts. */
+            if (code >= 0 || ++crashed > 2) {
+                if (code < 0) fprintf(stderr, "The app crashed while it started: %s\n", why);
+                close(fd);
+                return 1;
+            }
+            continue;
+        }
+        first = false;
+        if (code == EXIT_RELOAD) { printf("Changed: starting again\n"); fflush(stdout); wait_s = 0; continue; }
+        fprintf(stderr, "[lyn] the worker ended (%s); starting another one\n", why);
+        wait_s = n == 1 && time(NULL) - since > 10 ? 0 : wait_s == 0 ? 1 : wait_s < 16 ? wait_s * 2 : 30;
+        for (int i = 0; i < wait_s * 10 && !g_stop; i++) nap_ms(100);
+    }
+    close(fd);
+    return 0;
+}
+
+/* Jobs until it is told to stop, or nothing waits (once): how it ends, or EXIT_RELOAD when the database is another one now */
+static int work_queue(const char *dir, bool once, int *done) {
+    LynVal *errors = NULL;
+    LynApp *app = lyn_app_load(dir, &errors);
+    if (!app) { lyn_print_errors(errors); lyn_free(errors); return 1; }
+    lyn_free(errors);
+    if (!app->paths->database[0]) {
+        fprintf(stderr, "This app keeps its database in memory, so no other process can see its jobs: lynroc serve runs them\n");
+        lyn_app_free(app);
+        return 1;
+    }
+    lyn_activity_keep(app);
+    int code = 0;
+    Replaced other = {0};
+    while (!g_stop) {
+        if (lyn_work_one_job(app)) { (*done)++; continue; }
+        if (replaced(app->db, &other)) { code = EXIT_RELOAD; break; }
+        if (once && !other.there) { code = app->db->away ? 1 : 0; break; }
+        nap_ms(500);
+    }
+    lyn_app_free(app);
+    return code;
+}
+
+/* lynroc queue:work: jobs in a process beside the server */
+int lyn_queue_work(const char *dir, bool once) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_stop;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    int done = 0, code;
+    while ((code = work_queue(dir, once, &done)) == EXIT_RELOAD) lyn_paths_quiet();
+    if (code == 0) printf("%d job%s done\n", done, done == 1 ? "" : "s");
+    return code;
+}
+
+int lyn_schedule_run(const char *dir, const char *id, int out) {
+    LynVal *errors = NULL, *said = lyn_obj();
+    LynApp *app = lyn_app_load(dir, &errors);
+    char *name = NULL, err[512] = "";
+    const char *status = "failed";
+    size_t index = 0;
+    double ms = -1;
+    fcntl(out, F_SETFD, FD_CLOEXEC); /* not for a program that the task starts */
+    if (!app) {
+        lyn_print_errors(errors);
+        snprintf(err, sizeof(err), "The app doesn't compile: %.400s", lyn_obj_get_str(lyn_arr_get(errors, 0), "message", ""));
+    } else {
+        lyn_activity_keep(app);
+        int lock = -2;
+        if (!lyn_activity_find_task(app, id, &index, &name)) snprintf(err, sizeof(err), "No task has this id");
+        else if ((lock = lyn_activity_run_lock(app, index)) == -1) { status = "skipped"; snprintf(err, sizeof(err), "Not run: it is still running"); }
+        else if (lyn_run_task(app, index, name, lock, &ms, err, sizeof(err))) status = "ran";
+        lyn_app_free(app);
+    }
+    lyn_free(errors);
+    free(name);
+    lyn_obj_set_str(said, "status", status);
+    lyn_obj_set(said, "durationMs", ms < 0 ? lyn_null() : lyn_double(ms));
+    lyn_obj_set_str(said, "error", err);
+    char *js = lyn_json_stringify(said);
+    size_t len = strlen(js), at = 0;
+    for (ssize_t n; at < len && (n = write(out, js + at, len - at)) > 0;) at += (size_t)n;
+    free(js);
+    lyn_free(said);
+    close(out);
+    return at == len ? 0 : 1;
+}

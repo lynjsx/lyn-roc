@@ -1,0 +1,62 @@
+# @Page("/leave")
+# @Auth
+Leave! : Val => Html
+Leave! = |_props| {
+    Lyn.page_title!("Leave")
+    may = Auth.is_allowed!("leave.decide")
+    requests = State.live!("requests", "roster", Roster.requests!({}), "Roster.requests")
+    first = State.use!("first", "")
+    last = State.use!("last", "")
+    kind = State.use!("kind", "holiday")
+    reason = State.use!("reason", "")
+    <div class="page">
+        <header class="page-head"><h1>Leave</h1></header>
+        <section class="panel">
+            <form class="stack" onSubmit={|e| { e.preventDefault(); $requests = Roster.ask!(first, last, kind, reason); $reason = "" }}>
+                <div class="form-grid">
+                    <label class="field"><span>From</span><input type="date" value={first} onInput={|e| { $first = e.target.value }} required /></label>
+                    <label class="field"><span>To</span><input type="date" value={last} onInput={|e| { $last = e.target.value }} required /></label>
+                    <label class="field"><span>Kind</span><select value={kind} onChange={|e| { $kind = e.target.value }}><option value="holiday">Holiday</option><option value="sick">Sick</option><option value="other">Something else</option></select></label>
+                </div>
+                <label class="field"><span>Reason</span><input value={reason} onInput={|e| { $reason = e.target.value }} /></label>
+                <button type="submit" class="btn btn-primary">Ask for it</button>
+            </form>
+        </section>
+        <div class="req-list">
+            {requests.map(|r| <section key={r.get("id")} class="req-card">
+                <div class="row-between"><strong>{r.get("name")}</strong><span class={if r.get("status") == "granted" { "pill pill-ok" } else if r.get("status") == "refused" { "pill pill-danger" } else { "pill pill-warn" }}>{r.get("status")}</span></div>
+                <p>{r.get("first")} to {r.get("last")}, {r.get("kind")}</p><p class="req-reason">{r.get("reason")}</p>
+                {if may and !r.get("own").truthy() and r.get("status") == "asked" { <div class="row-gap"><button type="button" class="btn btn-sm btn-primary" onClick={|| { $requests = Roster.decide!(r.get("id"), True) }}>Grant</button><button type="button" class="btn btn-sm btn-ghost" onClick={|| { $requests = Roster.decide!(r.get("id"), False) }}>Refuse</button></div> } else { "" }}
+            </section>)}
+        </div>
+    </div>
+}
+
+# @Page("/swaps")
+# @Auth
+Swap! : Val => Html
+Swap! = |props| {
+    Lyn.page_title!("Swaps")
+    may = Auth.is_allowed!("swaps.decide")
+    see = State.live!("see", "roster", Swaps.list!({}), "Swaps.list")
+    shift = State.use!("shift", Lyn.str(Lyn.get_str(props, "shift", "")).to_i64(0))
+    to = State.use!("to", 0)
+    reason = State.use!("reason", "")
+    <div class="page">
+        <header class="page-head"><div><h1>Swaps</h1><p class="muted">First the colleague says yes, then a manager</p></div></header>
+        {if see.get("shifts").is_empty() { <p class="muted">You have no shift that you could give away.</p> } else { <section class="panel"><form id="swap" class="stack" onSubmit={|e| { e.preventDefault(); $see = Swaps.ask!(shift, to, reason); $reason = ""; $shift = 0 }}>
+            <div class="form-grid">
+                <label class="field"><span>Your shift</span><select name="shift" value={shift} onChange={|e| { $shift = int(e.target.value) }}><option value={0}>Which one?</option>{see.get("shifts").map(|s| <option value={s.get("id")}>{s.get("day")}, {s.get("starts")}-{s.get("ends")}</option>)}</select></label>
+                <label class="field"><span>To</span><select name="to" value={to} onChange={|e| { $to = int(e.target.value) }}><option value={0}>To whom?</option>{see.get("colleagues").map(|c| <option value={c.get("id")}>{c.get("name")}</option>)}</select></label>
+            </div>
+            <label class="field"><span>Reason</span><input maxlength="300" value={reason} onInput={|e| { $reason = e.target.value }} /></label>
+            <button type="submit" class="btn btn-primary" disabled={shift == 0 or to == 0}>Ask</button>
+        </form></section> }}
+        <div class="req-list">{see.get("swaps").map(|w| <section key={w.get("id")} class="req-card">
+            <div class="row-between"><strong>{w.get("gives")} to {w.get("takes")}</strong><span class={if w.get("status") == "done" { "pill pill-ok" } else if w.get("status") == "refused" { "pill pill-danger" } else { "pill pill-warn" }}>{w.get("status")}</span></div>
+            <p>{w.get("day")}, {w.get("starts")}-{w.get("ends")}, {w.get("department")}</p><p class="req-reason">{w.get("reason")}</p>
+            {if w.get("to_me").truthy() and w.get("status") == "asked" { <div class="row-gap"><button type="button" class="btn btn-sm btn-primary" onClick={|| { $see = Swaps.answer!(w.get("id"), True) }}>I take it</button><button type="button" class="btn btn-sm btn-ghost" onClick={|| { $see = Swaps.answer!(w.get("id"), False) }}>No</button></div> } else { "" }}
+            {if may and !w.get("mine").truthy() and w.get("status") == "agreed" { <div class="row-gap"><button type="button" class="btn btn-sm btn-primary" onClick={|| { $see = Swaps.decide!(w.get("id"), True) }}>Let it happen</button><button type="button" class="btn btn-sm btn-ghost" onClick={|| { $see = Swaps.decide!(w.get("id"), False) }}>Refuse</button></div> } else { "" }}
+        </section>)}</div>
+    </div>
+}

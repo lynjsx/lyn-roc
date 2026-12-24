@@ -1,0 +1,32 @@
+# @Init
+start! : {} => {}
+start! = |{}| {
+    Auth.grant!("manager", ["roster.edit", "wages.*", "leave.decide", "swaps.decide", "people.edit", "admin.access"])
+    Live.allow!("roster", "auth")
+    Live.allow!("user:*", "owner")
+    if Db.scalar!("SELECT COUNT(*) FROM sqlite_master WHERE name = 'users'", []) == 0 {
+        Lyn.log!("There are no tables yet. Run: lynroc migrate")
+        return {}
+    }
+    if Db.scalar!("SELECT COUNT(*) FROM users WHERE password_hash = ''", []) == 0 { return {} }
+    given = Env.get!("DEMO_PASSWORD", "")
+    password = if given == "" { LynCrypto.random_hex!(6) } else { given }
+    _ = Db.exec!("UPDATE users SET password_hash = ? WHERE password_hash = ''", [Lyn.str(Auth.hash_password!(password))])
+    if given == "" { Lyn.log!("The password of all accounts is ${password}. Choose one with DEMO_PASSWORD in .env") }
+}
+
+# @Rpc
+# @Public
+# @RateLimit(10, 60)
+sign_in! : Str, Str => Bool
+sign_in! = |email, password| {
+    user = Db.one!("SELECT * FROM users WHERE email = ?", [Lyn.str(email.trim().with_ascii_lowercased())])
+    if !Auth.verify_password!(password, user.get("password_hash")) { return Lyn.throw!(422, "Wrong address or password.") }
+    Auth.login!(user)
+    True
+}
+
+# @Rpc
+# @Public
+sign_out! : {} => {}
+sign_out! = |{}| Auth.logout!({})

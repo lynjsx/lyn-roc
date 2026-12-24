@@ -1,0 +1,12 @@
+# Nothing here follows state, so this part of the page brings no browser code.
+# @Page("/about")
+About! : Val => Html
+About! = |_props| {
+    Lyn.page_title!("About us")
+    Lyn.page_meta!("description", "Who sells the tea")
+    <section>
+        <h1>About us</h1>
+        <p>A small shop. Nothing on this page changes in the browser.</p>
+        <p><a href="/nowhere">A broken link</a> shows the NotFound page.</p>
+    </section>
+}

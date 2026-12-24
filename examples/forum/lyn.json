@@ -1,0 +1,14 @@
+{
+    "name": "Forum",
+    "sources": ["app", "ui"],
+    "pages": "ui/pages",
+    "components": "ui/components",
+    "extension": "lynroc",
+    "public": "public",
+    "cache": ".lyn-cache",
+    "navigation": "spa",
+    "database": "database/app.sqlite",
+    "migrations": "database/migrations",
+    "port": 8094,
+    "auth": {"table": "users"}
+}

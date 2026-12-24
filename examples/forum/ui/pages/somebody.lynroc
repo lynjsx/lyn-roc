@@ -1,0 +1,57 @@
+# @Page("/u/{who}")
+Profile! : Val => Html
+Profile! = |props| {
+    u = People.profile!(Lyn.get_str(props, "who", ""))
+    Lyn.page_title!(u.get("name").to_str())
+    me = Auth.user!({}).get("id")
+    own = !me.is_null() and u.get("id") == me
+    <div class="content-narrow">
+        <header class="profile-head card"><div class="profile-id"><h1>{u.get("name")}</h1>{if u.get("role") == "moderator" { <span class="role role-mod">moderator</span> } else { "" }}{if u.get("role") == "suspended" { <span class="suspended-tag">may only read until {u.get("suspended_until")}</span> } else { "" }}</div>
+            <p class="profile-bio">{u.get("bio")}</p><p class="muted small">Here since {u.get("joined")}</p>
+            <div class="profile-actions">{if own { <a class="btn btn-sm" href="/settings">Settings</a> } else if Auth.is_allowed!("forum.write") { <a class="btn btn-sm" href={"/messages?with=${u.get("id").to_str()}"}>Write to {u.get("name")}</a> } else { "" }}
+                {if Auth.is_allowed!("forum.moderate") and u.get("role") != "moderator" { <Suspend id={u.get("id")} on={u.get("role") == "suspended"} /> } else { "" }}</div></header>
+        <div class="stat-row"><div class="stat"><div class="stat-value">{u.get("points")}</div><div class="stat-label">points</div></div><div class="stat"><div class="stat-value">{u.get("posts")}</div><div class="stat-label">posts</div></div><div class="stat"><div class="stat-value">{u.get("solved")}</div><div class="stat-label">helped</div></div></div>
+        <div class="badge-grid">{u.get("badges").map(|b| <div class="badge-card"><strong>{b.get("name")}</strong><div class="muted small">{b.get("why")}</div></div>)}</div>
+        <h2>The last posts</h2>
+        <div class="post-list">{People.posts!(u.get("id")).map(|p| <div class="post-list-item"><a class="post-list-title" href={"/t/${p.get("thread_id").to_str()}#p${p.get("id").to_str()}"}>{p.get("title")}</a> <span class="muted small">{p.get("at")}</span><p>{p.get("body")}</p></div>)}</div>
+    </div>
+}
+
+Suspend! : Val => Html
+Suspend! = |props| {
+    id = props.get("id")
+    on = State.use!("on", props.get("on"))
+    days = State.use!("days", 7)
+    <span class="suspend-panel">{if on.truthy() { <button type="button" class="btn btn-sm" onClick={|| { _ = Moderation.suspend!(id, 0); $on = False }}>May write again</button> } else { <><input class="input input-sm" type="number" min="1" max="365" aria-label="Days" value={days} onInput={|e| { $days = int(e.target.value) }} /><button type="button" class="btn btn-sm btn-danger" onClick={|| { _ = Moderation.suspend!(id, days); $on = True }}>May only read</button></> }}</span>
+}
+
+# @Page("/people")
+Best! : Val => Html
+Best! = |_props| {
+    Lyn.page_title!("People")
+    <div class="content-narrow"><div class="page-head"><h1>People</h1><p class="muted">A vote is worth 10 points, an answer that helped 25</p></div>
+        <table class="table board"><thead><tr><th></th><th>Name</th><th class="num">Points</th><th class="num">Posts</th></tr></thead>
+            <tbody>{People.best!({}).map_with_index(|u, i| <tr><td>{i + 1}</td><td><a href={"/u/${u.get("id").to_str()}"}>{u.get("name")}</a></td><td class="num">{u.get("points")}</td><td class="num">{u.get("posts")}</td></tr>)}</tbody></table></div>
+}
+
+# @Page("/settings")
+# @Auth
+Settings! : Val => Html
+Settings! = |_props| {
+    Lyn.page_title!("Settings")
+    bio = State.use!("bio", Auth.user!({}).get("bio"))
+    old = State.use!("old", "")
+    fresh = State.use!("fresh", "")
+    said = State.use!("said", "")
+    kept = Db.query!("SELECT t.id, t.title FROM bookmarks b JOIN threads t ON t.id = b.thread_id WHERE b.user_id = ? ORDER BY t.id DESC", [Auth.user!({}).get("id")])
+    <div class="content-narrow"><div class="page-head"><h1>Settings</h1></div>
+        {if said == "" { "" } else { <p class="notice" role="status">{said}</p> }}
+        <form id="bio" class="stack card" onSubmit={|e| { e.preventDefault(); _ = People.save!(bio); $said = "Saved." }}><label class="field"><span>About you, for everybody</span><textarea class="input" rows="3" maxlength="500" value={bio} onInput={|e| { $bio = e.target.value }}></textarea></label><button type="submit" class="btn btn-primary">Save</button></form>
+        <form id="password" class="stack card" onSubmit={|e| { e.preventDefault(); _ = People.password!(old, fresh); $old = ""; $fresh = ""; $said = "The password is changed. Everywhere else you are signed out." }}>
+            <label class="field"><span>Old password</span><input class="input" type="password" autocomplete="current-password" value={old} onInput={|e| { $old = e.target.value }} required /></label>
+            <label class="field"><span>New password</span><input class="input" type="password" autocomplete="new-password" minlength="10" value={fresh} onInput={|e| { $fresh = e.target.value }} required /></label>
+            <button type="submit" class="btn">Change it</button></form>
+        <section class="card"><h2>Threads you keep</h2>{if kept.is_empty() { <p class="muted">None yet.</p> } else { "" }}{kept.map(|t| <p class="kept"><a href={"/t/${t.get("id").to_str()}"}>{t.get("title")}</a></p>)}</section>
+        <p><a href="/my-data.json" data-reload>Everything the forum knows about you</a></p>
+    </div>
+}

@@ -1,0 +1,37 @@
+# What happened to one's own threads: an answer, one's name in a post, "this helped", a message
+
+tell! : Val, Str, Val => {}
+tell! = |user, kind, thread| {
+    me = Auth.user!({}).get("id")
+    if user.is_null() or user == me { return {} }
+    _ = Db.insert!("INSERT INTO notices (user_id, by_id, kind, thread_id) VALUES (?, ?, ?, ?)", [user, me, Lyn.str(kind), thread])
+    Live.publish!("user:${user.to_str()}", Lyn.null_val)
+}
+
+# After a post: who opened the thread, and whose names are in the text; each gets one
+of_post! : Val, Val, Str => {}
+of_post! = |thread, asked_by, text| {
+    named = Db.query!("SELECT id FROM users WHERE name IN (SELECT value FROM json_each(?)) AND id <> ?", [Lyn.str(Lyn.to_json(Lyn.arr(Markdown.mentions(text).map(|n| Lyn.str(n))))), Lyn.coalesce(asked_by, Lyn.int(0))])
+    tell!(asked_by, "reply", thread)
+    for u in Lyn.items(named) { tell!(u.get("id"), "mention", thread) }
+}
+
+# @Rpc
+# @Public
+count! : {} => I64
+count! = |{}| Db.scalar!("SELECT COUNT(*) FROM notices WHERE user_id = ? AND NOT seen", [Auth.user!({}).get("id")]).to_i64(0)
+
+# @Rpc
+# @Auth
+list! : {} => Val
+list! = |{}| Db.query!("SELECT n.id, n.kind, n.at, n.seen, n.by_id, n.thread_id, u.name, t.title FROM notices n JOIN users u ON u.id = n.by_id LEFT JOIN threads t ON t.id = n.thread_id WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 50", [Auth.user!({}).get("id")])
+
+# @Rpc
+# @Auth
+read! : {} => Val
+read! = |{}| {
+    me = Auth.user!({}).get("id")
+    _ = Db.exec!("UPDATE notices SET seen = 1 WHERE user_id = ?", [me])
+    Live.publish!("user:${me.to_str()}", Lyn.null_val)
+    list!({})
+}

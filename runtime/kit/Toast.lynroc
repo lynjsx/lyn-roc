@@ -1,0 +1,10 @@
+# Shows the context "toast" until it is closed. Put <Toast /> in the layout; any component with
+#     toast = State.context!("toast", "toast", "")
+# shows a message with onClick={|| { $toast = "Saved" }}
+Toast! : Val => Html
+Toast! = |_props| {
+    toast = State.context!("toast", "toast", "")
+    <div class="toasts" aria-live="polite">
+        {if toast != "" { <div class="toast">{toast} <button type="button" class="btn btn-sm" onClick={|| { $toast = "" }}>Close</button></div> } else { "" }}
+    </div>
+}

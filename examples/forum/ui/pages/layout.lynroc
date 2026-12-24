@@ -1,0 +1,53 @@
+# @Layout
+Layout! : Val => Html
+Layout! = |props| {
+    Lyn.page_stylesheet!("/style.css")
+    user = Auth.user!({})
+    <><header class="site-header"><div class="header-inner">
+        <a class="logo" href="/">Forum</a>
+        <form class="search" action="/" method="get"><input name="q" value={Http.query!("q")} placeholder="Search" aria-label="Search" /></form>
+        <nav class="main-nav"><a href="/people">People</a></nav>
+        <div class="header-actions">
+            {if user.is_null() { <a class="btn" href="/login">Sign in</a> } else { <>{if Auth.is_allowed!("forum.write") { <a class="btn btn-primary" href="/new">New thread</a> } else { <span class="suspended-tag">You may read, and write again from {user.get("suspended_until")} on</span> }}{if Auth.is_allowed!("forum.moderate") { <a class="btn btn-ghost" href="/moderation">Reports</a> } else { "" }}<Bell /><a class="btn btn-ghost" href="/messages">Messages</a><a class="user-link" href={"/u/${user.get("id").to_str()}"}>{user.get("name")}</a><SignOut /></> }}
+        </div>
+    </div></header>
+    <main class="page">{props.get("children")}</main></>
+}
+
+Bell! : Val => Html
+Bell! = |_props| {
+    news = State.live!("news", "user:${Auth.user!({}).get("id").to_str()}", Notices.count!({}), "Notices.count")
+    <a class="btn btn-ghost bell" href="/notices">News{if news > 0 { <span class="count-pill">{news}</span> } else { "" }}</a>
+}
+
+SignOut! : Val => Html
+SignOut! = |_props| <button type="button" class="btn btn-ghost btn-sm" onClick={|| { Accounts.sign_out!({}); navigate("/", { reload: True }) }}>Sign out</button>
+
+Category! : Val => Html
+Category! = |props| <a class="cat-chip" href={"/?category=${props.get("slug").to_str()}"} style={"--c: ${props.get("color").to_str()}"}><span class="cat-dot"></span>{props.get("name")}</a>
+
+# @NotFound
+NotFound! : Val => Html
+NotFound! = |_props| <div class="empty"><h1 class="empty-title">There is no such page</h1><p><a href="/">To the threads</a></p></div>
+
+# @Page("/login")
+Login! : Val => Html
+Login! = |_props| {
+    Lyn.page_title!("Sign in")
+    if !Auth.user!({}).is_null() { Http.redirect!("/") }
+    fresh = State.use!("fresh", False)
+    name = State.use!("name", "")
+    email = State.use!("email", "maya@forum.example")
+    password = State.use!("password", "")
+    <div class="auth-page"><div class="auth-card card">
+        <h1>{if fresh.truthy() { "Join in" } else { "Sign in" }}</h1>
+        <form class="stack" onSubmit={|e| { e.preventDefault(); _ = if fresh.truthy() { Accounts.sign_up!(name, email, password) } else { Accounts.sign_in!(email, password) }; navigate("/", { reload: True }) }}>
+            {if fresh.truthy() { <label class="field"><span>Name that all see</span><input class="input" name="name" value={name} onInput={|e| { $name = e.target.value }} required /></label> } else { "" }}
+            <label class="field"><span>Email</span><input class="input" type="email" value={email} onInput={|e| { $email = e.target.value }} required /></label>
+            <label class="field"><span>Password</span><input class="input" type="password" value={password} onInput={|e| { $password = e.target.value }} required /></label>
+            <button type="submit" class="btn btn-primary btn-block">{if fresh.truthy() { "Join" } else { "Sign in" }}</button>
+            <button type="button" class="btn btn-ghost btn-block" onClick={|| { $fresh = !fresh.truthy(); $email = "" }}>{if fresh.truthy() { "I have an account" } else { "I am new here" }}</button>
+        </form>
+        <p class="muted small">Maya is the moderator; Kenji, Ada and Leo write: {"<name>@forum.example"}. The password is DEMO_PASSWORD of .env, or it stands in the log of the server.</p>
+    </div></div>
+}

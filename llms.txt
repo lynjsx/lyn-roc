@@ -1,0 +1,38 @@
+# Lyn Roc (.lynroc)
+
+> The Roc port of Lyn: components with markup and state in Roc 0.1.0, made on the server, live in the browser. Version 0.1.0, incubating: early, not security-reviewed, may change.
+
+## Files and commands
+- `ui/**/*.lynroc`, pages in `ui/pages`, settings in `lyn.json`, SQL in `database/migrations/*.sql` (undo under `-- down`), files for everybody in `public/`
+- `lynroc new|serve|check|build|list|compile|migrate|queue:work|queue:stats|schedule:list|ui:list|ui:add|clear|lsp`
+
+## Lines above a function (`# @...`)
+- `@Page("/jobs/{id}")`, `@Layout`, `@NoLayout`, `@NotFound`: `Name! : Val => Html`
+- `@Rpc`: callable from handlers. Needs one of `@Public`, `@Auth`, `@Auth("role")`, `@Permission("key")`, or it is not compiled
+- `@Route("GET", "/api/items")`: `name! : {} => Val`, sent as JSON. Open to all without a guard
+- `@RateLimit(10, 60)` (calls, seconds), `@Job("name")`: `Val => Val`, `@Schedule("*/5 * * * *")` and `@Init`: `{} => {}`, `@Admin(title="Orders", type="table", group="Shop")`
+- `# @Module(Name)` at the top of a file gives it another name
+
+## Rules that are easy to get wrong
+- Every server function that asks for anything ends with `!` and has a type line with `=>`
+- Only `State.use!("n", first)`, `State.context!("n", "key", first)` and `State.live!("n", "channel", first, "File.function")` are reactive, and values computed from them. The first text is the name of the variable
+- Read state with its name, set it in a handler with `$n = n + 1`. Setting anything else is an error
+- Markup: `{x}`; `{if a.truthy() { <b>x</b> } else { "" }}`; `{items.map(|x| <li key={x.get("id")}>{x.get("name")}</li>)}`
+- Handlers: `onClick={|| { $n = n + 1 }}`, `onInput={|e| { $text = e.target.value }}`, `onSubmit={|e| { e.preventDefault(); save() }}`
+- Lists are replaced, not changed: `$items = push(items, x)`
+- A handler waits for a server function by itself: `$answer = save!(draft)`
+- State and fields of a `Val` need `.truthy()` for a `Bool` and `.to_str()` in `"${...}"`
+- Props are read once. A changing value for another component is a context
+- `# @Rpc` functions of other files: `Accounts.sign_in!(email, password)`; no import needed
+- After signing in or out: `navigate("/", { reload: True })`
+
+## Values and functions
+- `Val`: `v.get("key")`, `v.at(0)`, `v.to_str()`, `v.to_i64(0)`, `v.is_null()`, `v.len()`, `v.map(...)`; `Lyn.obj([("name", Lyn.str("Ada")), ("age", Lyn.int(36))])`, `Val.from({ name: "Ada" })`, `Lyn.null_val`; `Lyn.get_str(v, "key", "")`, `Lyn.get_int(v, "key", 0)`
+- Database: `Db.query!(sql, [Lyn.int(3)])`, `Db.one!`, `Db.scalar!`, `Db.exec!`, `Db.insert!`, `Db.transaction!(|{}| Ok({}))`
+- Sign-in: `Auth.login!`, `Auth.logout!`, `Auth.user!({})`, `Auth.hash_password!`, `Auth.verify_password!(password, hash)`, `Auth.is_allowed!`, `Auth.grant!` (in `@Init`), `Auth.session_get!`, `Auth.session_set!`
+- Request: `Http.param!("id")`, `Http.query!("q")`, `Http.body!({})`, `Http.files!({})`; answers: `Http.redirect!`, `Http.respond!`, `Http.csv!`, `Http.set_status!`
+- `Lyn.throw!(422, "text")` ends the request; the visitor reads texts of a status below 500
+- More: `Live.publish!`, `Live.allow!`, `Cache.set!`, `Queue.push!`, `Mail.send!`, `Storage.put!`, `Storage.put_upload!`, `Env.get!`
+
+## Guides
+- docs/README.md lists them; docs/limits.md says what is missing; docs/security.md what an app has to do itself

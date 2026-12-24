@@ -1,0 +1,71 @@
+# @Rpc
+# @Permission("forum.write")
+# @RateLimit(10, 60)
+report! : I64, Str => Bool
+report! = |post_id, reason| {
+    p = Forum.post!(post_id)
+    text = reason.trim()
+    if p.get("user_id") == Forum.me!({}) { return Lyn.throw!(422, "Not your own post.") }
+    if text.is_empty() or text.count_utf8_bytes() > 300 { return Lyn.throw!(422, "What is wrong with it?") }
+    if Db.exec!("INSERT OR IGNORE INTO reports (post_id, user_id, reason) VALUES (?, ?, ?)", [Lyn.int(post_id), Forum.me!({}), Lyn.str(text)]) == 0 { return Lyn.throw!(422, "You have said so already.") }
+    Live.publish!("moderators", Lyn.null_val)
+    True
+}
+
+# @Rpc
+# @Permission("forum.moderate")
+queue! : {} => Val
+queue! = |{}| Db.query!("SELECT r.id, r.reason, r.at, p.id AS post_id, p.thread_id, p.body, p.hidden, a.id AS writer_id, a.name AS writer, a.suspended_until, b.name AS by, t.title FROM reports r JOIN posts p ON p.id = r.post_id JOIN threads t ON t.id = p.thread_id JOIN users a ON a.id = p.user_id JOIN users b ON b.id = r.user_id WHERE r.decided_by IS NULL ORDER BY r.id", [])
+
+# Hide it or leave it: all reports of that post are done with
+# @Rpc
+# @Permission("forum.moderate")
+decide! : I64, Bool => Val
+decide! = |id, hide| {
+    r = Db.one!("SELECT post_id FROM reports WHERE id = ? AND decided_by IS NULL", [Lyn.int(id)])
+    if r.is_null() { return Lyn.throw!(404, "This is decided already.") }
+    if hide { _ = Forum.hide!(r.get("post_id").to_i64(0), True) }
+    _ = Db.exec!("UPDATE reports SET decided_by = ? WHERE post_id = ? AND decided_by IS NULL", [Forum.me!({}), r.get("post_id")])
+    Live.publish!("moderators", Lyn.null_val)
+    queue!({})
+}
+
+# For so many days somebody may read and not write; 0 ends it. Not a moderator, and so not oneself
+# @Rpc
+# @Permission("forum.moderate")
+suspend! : I64, I64 => Bool
+suspend! = |user_id, days| {
+    if days < 0 or days > 365 { return Lyn.throw!(422, "0 to 365 days, please.") }
+    n = Db.exec!("UPDATE users SET role = CASE WHEN ?2 = 0 THEN 'writer' ELSE 'suspended' END, suspended_until = CASE WHEN ?2 = 0 THEN NULL ELSE datetime('now', '+' || ?2 || ' days') END WHERE id = ?1 AND role <> 'moderator'", [Lyn.int(user_id), Lyn.int(days)])
+    if n == 0 { Lyn.throw!(403, "Not a moderator.") } else { True }
+}
+
+# @Schedule("*/10 * * * *")
+time_is_up! : {} => {}
+time_is_up! = |{}| {
+    _ = Db.exec!("UPDATE users SET role = 'writer', suspended_until = NULL WHERE role = 'suspended' AND suspended_until <= datetime('now')", [])
+    {}
+}
+
+# What stood in a post before
+# @Rpc
+# @Permission("forum.moderate")
+revisions! : I64 => Val
+revisions! = |post_id| Db.query!("SELECT id, body, at FROM revisions WHERE post_id = ? ORDER BY id DESC", [Lyn.int(post_id)])
+
+# ---- For the Admin Console ----
+
+# @Admin(title="At a glance", type="stats", group="Forum", order=1)
+# @Permission("forum.moderate")
+glance! : {} => Val
+glance! = |{}| Db.one!("SELECT (SELECT COUNT(*) FROM users) AS people, (SELECT COUNT(*) FROM threads) AS threads, (SELECT COUNT(*) FROM posts WHERE NOT hidden) AS posts, (SELECT COUNT(*) FROM reports WHERE decided_by IS NULL) AS reports", [])
+
+# @Admin(title="Hidden posts", type="table", group="Forum", order=2)
+# @Permission("forum.moderate")
+hidden! : {} => Val
+hidden! = |{}| Db.query!("SELECT p.at, u.name, t.title, p.body FROM posts p JOIN users u ON u.id = p.user_id JOIN threads t ON t.id = p.thread_id WHERE p.hidden ORDER BY p.id DESC", [])
+
+# @Admin(title="Posts of each day", type="chart", group="Forum", order=3)
+# @Permission("forum.moderate")
+days! : {} => Val
+days! = |{}| Db.query!("SELECT substr(at, 1, 10) AS label, COUNT(*) AS value FROM posts WHERE at >= date('now', '-30 days') GROUP BY label ORDER BY label", [])

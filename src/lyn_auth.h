@@ -1,0 +1,103 @@
+#ifndef LYN_AUTH_H
+#define LYN_AUTH_H
+
+#include "lyn_val.h"
+#include "lyn_db.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Environment & H-05 APP_KEY Enforcement */
+typedef struct {
+    LynVal *vars;
+    char   *app_key;
+    bool    is_prod;
+    bool    unreadable; /* .env is there and can't be read: then the app counts as in production and doesn't start */
+} LynEnv;
+
+void        lyn_env_init(LynEnv *e, const char *project_dir);
+/* The same with the key of development kept in cache_dir ("cache" in lyn.json), not in .lyn-cache */
+void        lyn_env_init_in(LynEnv *e, const char *project_dir, const char *cache_dir);
+void        lyn_env_free(LynEnv *e);
+const char *lyn_env_get(const LynEnv *e, const char *key, const char *fallback);
+bool        lyn_env_is_prod(const LynEnv *e);
+bool        lyn_env_validate_app_key(const LynEnv *e, char *err_buf, size_t err_cap);
+const char *lyn_env_app_key(const LynEnv *e);
+
+/* Signed Cookie Session (HttpOnly, SameSite=Lax, rotation, CSRF) */
+typedef struct {
+    char   *cookie_name;
+    char   *secret;
+    bool    secure;
+    LynVal *data;
+    bool    dirty;
+    LynDb  *store;   /* table lyn_sessions; NULL keeps the data in the cookie */
+} LynSession;
+
+bool        lyn_session_ensure_schema(LynDb *db);
+void        lyn_session_use_store(LynSession *s, LynDb *db);
+/* Signs a user out everywhere */
+void        lyn_session_end_all(LynDb *db, const char *user_id);
+
+void        lyn_session_init(LynSession *s, const char *cookie_name, const char *secret, bool secure);
+void        lyn_session_free(LynSession *s);
+bool        lyn_session_load(LynSession *s, const char *cookie_val);
+char       *lyn_session_cookie_header(LynSession *s);
+void        lyn_session_regenerate(LynSession *s);
+void        lyn_session_set(LynSession *s, const char *key, LynVal *val);
+LynVal     *lyn_session_get(const LynSession *s, const char *key);
+void        lyn_session_del(LynSession *s, const char *key);
+
+/* Signed Tokens with typ/aud + FileTokenRevocations (H-17) */
+char   *lyn_token_sign(const char *secret, const char *typ, const char *aud,
+                       const LynVal *claims, int ttl_seconds);
+LynVal *lyn_token_verify(const char *secret, const char *token,
+                         const char *expected_typ, const char *expected_aud, char *err_buf, size_t err_cap);
+
+/* Granular RBAC Permission Objects (7-table SQLite + memory fallback, H-13) */
+typedef struct {
+    LynDb  *db;       /* optional; NULL uses pure in-memory tables */
+    LynVal *roles;    /* mem fallback: role -> {desc, allow[], deny[]} */
+    LynVal *perms;    /* mem fallback: perm -> {group, desc} */
+    LynVal *u_roles;  /* mem fallback: user_id -> [role...] */
+    LynVal *code;     /* what # @Init functions granted, while they run */
+    LynVal *u_perms;  /* mem fallback: user_id -> {allow[], deny[]} */
+    LynVal *audit;    /* mem fallback: array of audit entries */
+} LynPermissions;
+
+LynPermissions *lyn_perms_create(LynDb *db);
+void            lyn_perms_free(LynPermissions *p);
+bool            lyn_perms_ensure_schema(LynPermissions *p);
+
+bool lyn_perms_define_role(LynPermissions *p, const char *role, const char *desc);
+bool lyn_perms_define_perm(LynPermissions *p, const char *perm, const char *group, const char *desc);
+bool lyn_perms_grant_role(LynPermissions *p, const char *role, const char *perm);
+/* Around the # @Init functions of an app, and what they grant (Auth.grant!) */
+void lyn_perms_begin_code(LynPermissions *p);
+bool lyn_perms_grant_by_code(LynPermissions *p, const char *role, const char *perm);
+void lyn_perms_end_code(LynPermissions *p);
+bool lyn_perms_deny_role(LynPermissions *p, const char *role, const char *perm);
+bool lyn_perms_revoke_role_perm(LynPermissions *p, const char *role, const char *perm);
+bool lyn_perms_assign_user_role(LynPermissions *p, const char *user_id, const char *role);
+bool lyn_perms_grant_user(LynPermissions *p, const char *user_id, const char *perm);
+bool lyn_perms_deny_user(LynPermissions *p, const char *user_id, const char *perm);
+
+/* Wildcard + OR syntax + Deny Precedence + Effective Access Inspector (H-13) */
+bool    lyn_perm_match_pattern(const char *pattern, const char *target);
+bool    lyn_perms_can(LynPermissions *p, const char *user_id, const char *expr);
+LynVal *lyn_perms_inspect(LynPermissions *p, const char *user_id, const char *expr);
+/* The role that stands in the account itself (its field "role") counts like one that was assigned, on this thread and
+ * until the next call; NULL ends it */
+void lyn_perms_own_role(const LynVal *user);
+LynVal *lyn_perms_user_roles(LynPermissions *p, const char *user_id);
+LynVal *lyn_perms_effective_set(LynPermissions *p, const char *user_id);
+LynVal *lyn_perms_snapshot(LynPermissions *p);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* LYN_AUTH_H */
