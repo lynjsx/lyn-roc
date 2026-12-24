@@ -43,6 +43,20 @@ const char *__asan_default_options(void) { return "detect_leaks=0:handle_segv=0:
 #define STREAM_SECONDS    300                   /* then the browser connects again */
 #define THREAD_STACK      (8 * 1024 * 1024)     /* macOS gives a thread 512 KB, too little for deep pages */
 
+/* How far a connection is. Who has no answer yet (up to ASKED) gets one when this process ends, once: TOLD, or CUT when the
+ * request may still be on its way (it has begun, or the connection is new): that is still read, for closing with a part
+ * unread would take the answer back */
+enum { FREE, TAKEN, READING, SENDING, ASKED, ANSWERING, STREAMING, CUT, TOLD, OVER };
+
+/* What a process that ends must find without a lock and without memory that may be broken */
+typedef struct {
+    atomic_int  state;
+    atomic_int  fd;
+    atomic_bool head;       /* it is a HEAD request */
+    atomic_llong since;     /* now_ms() when it came */
+    pthread_t   thread;     /* who does it, from READING on */
+} Place;
+
 struct LynServer {
     LynApp       *app;
     int           listen_fd;
@@ -52,15 +66,20 @@ struct LynServer {
     atomic_int    connections;
     atomic_int    streams;
     atomic_long   body_bytes;
+    Place         places[MAX_CONNECTIONS];
     pthread_t     thread;
 };
 
 typedef struct {
     LynServer *srv;
+    Place     *place;
     int        fd;
     char       remote_ip[64];
     long       reserved;    /* of MAX_BODIES_TOTAL, until the request is answered */
 } Conn;
+
+/* From one state to the next, unless this connection was given its last answer meanwhile */
+static bool goes_on(Place *p, int from, int to) { return atomic_compare_exchange_strong(&p->state, &from, to); }
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -280,6 +299,7 @@ static int read_request(Conn *c, LynVal **out) {
     while (!head_len) {
         ssize_t n = read_some(c->fd, chunk, sizeof(chunk), deadline);
         if (n <= 0) { status = raw.len == 0 ? -1 : (n == 0 ? 400 : 408); goto done; }
+        goes_on(c->place, READING, SENDING);
         lynbuf_append(&raw, chunk, (size_t)n);
         for (; scan + 4 <= raw.len; scan++) {
             if (memcmp(raw.data + scan, "\r\n\r\n", 4) == 0) { head_len = scan + 4; break; }
@@ -520,22 +540,112 @@ static void run_stream(Conn *c, LynVal *req, const LynHttpResponse *resp) {
     atomic_fetch_sub(&srv->streams, 1);
 }
 
+/* ---------------- When the app's code ends this process ---------------- */
+
+size_t lyn_server_come_back(char *out, size_t cap, long long seconds, bool head) {
+    static const char text[] = "The site is starting again. Please try again in a moment.\n";
+    return (size_t)snprintf(out, cap, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n"
+        "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nRetry-After: %lld\r\nContent-Length: %zu\r\n\r\n%s",
+        seconds, sizeof(text) - 1, head ? "" : text);
+}
+
+static const int LAST[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP};
+enum { LASTS = sizeof(LAST) / sizeof(LAST[0]) };
+static struct sigaction g_before[LASTS];
+static LynServer *g_serving;
+static pid_t g_process;         /* a child that it starts has the same sockets, and must not answer on them */
+static atomic_bool g_said;
+static struct { char text[512]; size_t len; } g_back[2], g_failed[2]; /* written beforehand; [1] for HEAD */
+
+/* Runs in a signal handler, after any kind of damage: only calls that are allowed there, and nothing of the app. Who asked
+ * for what went wrong reads that it failed; those who wait for their turn read that they should come back; answers on their
+ * way get half a second, and requests on their way 0.3 seconds. */
+void lyn_server_say_last_words(pthread_t who) {
+    LynServer *srv = g_serving;
+    if (!srv || getpid() != g_process || atomic_exchange(&g_said, true)) return;
+    atomic_store(&srv->running, false); /* who comes now is for the next worker */
+    for (int round = 0; round < 100; round++) {
+        bool busy = false;
+        for (int i = 0; i < MAX_CONNECTIONS; i++) {
+            Place *p = &srv->places[i];
+            int state = atomic_load(&p->state);
+            if (state == FREE || state >= TOLD) continue;
+            bool mine = state != TAKEN && pthread_equal(p->thread, who), head = atomic_load(&p->head);
+            if (state <= ASKED && goes_on(p, state, state == SENDING || (state < SENDING && now_ms() < atomic_load(&p->since) + 300) ? CUT : TOLD)) {
+                int fd = atomic_load(&p->fd);
+                ssize_t sent = send(fd, mine ? g_failed[head].text : g_back[head].text, mine ? g_failed[head].len : g_back[head].len, 0);
+                (void)sent;
+                shutdown(fd, SHUT_WR);
+                busy = true;
+            } else if (!mine && state != STREAMING && (state != CUT || round < 60)) busy = true;
+        }
+        if (!busy && round > 0) break; /* (a second look, for one that was just let in) */
+        struct timespec nap = {0, 5000000L};
+        nanosleep(&nap, NULL);
+    }
+}
+
+static void last_words(void) { lyn_server_say_last_words(pthread_self()); }
+
+static void on_last(int sig) {
+    for (int i = 0; i < LASTS; i++) sigaction(LAST[i], &g_before[i], NULL);
+    last_words();
+    raise(sig); /* comes when this returns, and ends the process as it would have ended */
+}
+
+void lyn_server_last_words(void) {
+    static const char text[] = "500 Internal Server Error\n";
+    for (int head = 0; head < 2; head++) {
+        g_back[head].len = lyn_server_come_back(g_back[head].text, sizeof(g_back[head].text), 1, head);
+        g_failed[head].len = (size_t)snprintf(g_failed[head].text, sizeof(g_failed[head].text),
+            "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n"
+            "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nContent-Length: %zu\r\n\r\n%s", sizeof(text) - 1, head ? "" : text);
+    }
+    g_process = getpid();
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_last;
+    sa.sa_flags = SA_ONSTACK;
+    for (int i = 0; i < LASTS; i++) sigaction(LAST[i], &sa, &g_before[i]);
+    atexit(last_words); /* (the worker's own ending is _exit) */
+}
+
+void lyn_server_last_stack(char *stack, size_t size) {
+    stack_t ss;
+    if (sigaltstack(NULL, &ss) == 0 && !(ss.ss_flags & SS_DISABLE)) return; /* AddressSanitizer has made one, and takes it away itself */
+    memset(&ss, 0, sizeof(ss));
+    ss.ss_sp = stack;
+    ss.ss_size = size;
+    sigaltstack(&ss, NULL);
+}
+
 static void *connection_thread(void *arg) {
     Conn *c = (Conn *)arg;
+    Place *place = c->place;
     LynVal *req = NULL;
-    int status = read_request(c, &req);
-    if (status > 0) {
+    char stack[LYN_LAST_STACK];
+    lyn_server_last_stack(stack, sizeof(stack));
+    place->thread = pthread_self();
+    int status = goes_on(place, TAKEN, READING) ? read_request(c, &req) : 0;
+    if (req) atomic_store(&place->head, strcmp(lyn_obj_get_str(req, "method", ""), "HEAD") == 0);
+    if (status >= 0 && !goes_on(place, SENDING, status > 0 ? ANSWERING : ASKED)) {
+        /* it has its answer: this process ends */
+    } else if (status > 0) {
         send_error(c->fd, status);
     } else if (status == 0) {
         LynHttpResponse resp;
+        if (c->srv->app->life) c->srv->app->life->asked = true;
         lyn_http_handle(c->srv->app, req, &resp);
-        if (resp.stream) { keep_reserved(c, 0); run_stream(c, req, &resp); }
-        else send_response(c->fd, &resp, strcmp(lyn_obj_get_str(req, "method", ""), "HEAD") == 0);
+        if (!goes_on(place, ASKED, resp.stream ? STREAMING : ANSWERING)) { /* the same, while it waited for its turn */ }
+        else if (resp.stream) { keep_reserved(c, 0); run_stream(c, req, &resp); }
+        else send_response(c->fd, &resp, atomic_load(&place->head));
         lyn_http_resp_free(&resp);
     }
     lyn_free(req);
     keep_reserved(c, 0);
+    if (atomic_load(&place->state) != CUT) atomic_store(&place->state, OVER);
     if (status < 0) close(c->fd); else close_gently(c->fd);
+    atomic_store(&place->state, FREE);
     atomic_fetch_sub(&c->srv->connections, 1);
     free(c);
     return NULL;
@@ -560,7 +670,7 @@ static void *accept_loop(void *arg) {
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     while (atomic_load(&srv->running)) {
         struct pollfd pf = { srv->listen_fd, POLLIN, 0 };
-        if (poll(&pf, 1, 200) <= 0) continue;
+        if (poll(&pf, 1, 200) <= 0 || !atomic_load(&srv->running)) continue;
         struct sockaddr_in cli = {0};
         socklen_t clen = sizeof(cli);
         int fd = accept(srv->listen_fd, (struct sockaddr *)&cli, &clen);
@@ -585,10 +695,16 @@ static void *accept_loop(void *arg) {
         if (c) {
             c->srv = srv;
             c->fd = fd;
+            for (c->place = srv->places; atomic_load(&c->place->state) != FREE;) c->place++; /* (there are as many as connections) */
+            atomic_store(&c->place->fd, fd);
+            atomic_store(&c->place->since, now_ms());
+            atomic_store(&c->place->head, false);
+            atomic_store(&c->place->state, TAKEN);
             /* (a connection that is over already may come without an address: then it is nobody's, and stays "") */
             if (clen >= sizeof(cli) && cli.sin_family == AF_INET) inet_ntop(AF_INET, &cli.sin_addr, c->remote_ip, sizeof(c->remote_ip));
         }
         if (!c || pthread_create(&th, &at, connection_thread, c) != 0) {
+            if (c) atomic_store(&c->place->state, FREE);
             close(fd);
             free(c);
             atomic_fetch_sub(&srv->connections, 1);
@@ -653,6 +769,7 @@ LynServer *lyn_server_start_fd(LynApp *app, int fd) {
     srv->app = app;
     srv->listen_fd = fd;
     atomic_store(&srv->running, true);
+    g_serving = srv;
     if (pthread_create(&srv->thread, NULL, accept_loop, srv) != 0) { free(srv); return NULL; }
     return srv;
 }
@@ -664,5 +781,5 @@ void lyn_server_stop(LynServer *srv) {
     if (srv->owns_fd) close(srv->listen_fd);
     /* connections still use srv and the app: let them finish (none lives longer than its limits) */
     for (int i = 0; i < 5000 && atomic_load(&srv->connections) > 0; i++) nap_ms(2);
-    if (atomic_load(&srv->connections) == 0) free(srv);
+    if (atomic_load(&srv->connections) == 0) { g_serving = NULL; free(srv); }
 }

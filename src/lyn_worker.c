@@ -5,6 +5,7 @@
 #include "lyn_worker.h"
 #include "lyn_activity.h"
 #include "lyn_core.h"
+#include "lyn_http.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -20,12 +21,14 @@ static void begin(LynReqCtx *rc, LynApp *app, LynVal **req, const char *path) {
     lyn_obj_set_str(*req, "method", "JOB");
     lyn_obj_set_str(*req, "path", path);
     lyn_rt_lock();
+    if (app->life) app->life->working = true;
     lyn_db_follow(app->db);
     lyn_req_init(rc, app, *req);
 }
 
 static void end(LynReqCtx *rc, LynVal *req, const char *what) {
     if (rc->app->db && lyn_db_end_request(rc->app->db)) fprintf(stderr, "[lyn] %s left a transaction open: rolled back\n", what);
+    if (rc->app->life) { rc->app->life->worked = true; rc->app->life->working = false; }
     lyn_req_free(rc);
     lyn_rt_unlock();
     lyn_free(req);
@@ -116,6 +119,8 @@ struct LynWorker {
 static void *work(void *arg) {
     LynWorker *w = arg;
     struct timespec nap = {0, 250 * 1000000L};
+    char stack[LYN_LAST_STACK];
+    lyn_server_last_stack(stack, sizeof(stack));
     while (atomic_load(&w->running)) {
         while (atomic_load(&w->running) && lyn_work_one_task(w->app, (int64_t)time(NULL))) {}
         if (!lyn_work_one_job(w->app)) nanosleep(&nap, NULL);

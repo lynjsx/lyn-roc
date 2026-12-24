@@ -55,6 +55,7 @@ struct LynApp {
     LynLive         live;
     LynQueue        queue;
     LynSchedule     schedule;
+    LynLife        *life;         /* what the worker of `serve` tells its parent, or NULL */
     bool            keeps_activity; /* lyn_activity_keep: this process is one of lynroc's own commands */
 
     struct LynRoc  *roc;          /* the compiled app (lyn_roc.h) */

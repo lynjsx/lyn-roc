@@ -168,10 +168,10 @@ deeper! = |n| deep([], n).len()
 ` + view('Index', '', '<p>here</p>', '# @Page("/")') }), { env: { LYN_MAX_SECONDS: '2' } });
   const here = async () => { for (let i = 0; i < 60; i++) { try { return (await ask(e, '/')).status; } catch { await new Promise(r => setTimeout(r, 200)); } } return 0; };
   const t = Date.now(), lost = await rpc(e, 'forever', [1]).then(r => r.status, () => 'no answer');
-  check(lost === 'no answer' && Date.now() - t < 12000, 'an endless loop is stopped after LYN_MAX_SECONDS', [lost, Date.now() - t]);
+  check(lost === 500 && Date.now() - t < 12000, 'an endless loop is stopped after LYN_MAX_SECONDS', [lost, Date.now() - t]);
   same(await here(), 200, 'and the next visitor gets his page');
   const down = await rpc(e, 'deeper', [1]).then(r => r.status, () => 'no answer');
-  check([500, 'no answer'].includes(down), 'nor does a recursion without an end', down);
+  check(down === 500, 'nor does a recursion without an end', down);
   same([await here(), e.ended], [200, null], 'end the server');
   await e.stop();
 }

@@ -39,7 +39,7 @@ order_tickets! = |quantity| {
 
 ## Start
 
-You need [Roc 0.1.0](https://github.com/roc-lang/roc/releases/tag/0.1.0), exactly this version, a C compiler, `make` and SQLite. It has been tested on macOS with Apple silicon; Linux should work, but hasn't been tried yet.
+You need [Roc 0.1.0](https://github.com/roc-lang/roc/releases/tag/0.1.0), exactly this version, a C compiler, `make` and SQLite. It is tested on macOS with Apple silicon and on Linux (x86-64).
 
 ```bash
 make
