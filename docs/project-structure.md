@@ -10,7 +10,7 @@ Every Lyn port (PHP, Go, Python, Ruby, and the rest) uses the same project layou
 my-app/
 ├── lyn.json              the project's settings (below)
 ├── .env                  APP_ENV, a random APP_KEY, the app's name; never committed
-├── .gitignore            .env, the cache, storage/, database/*.sqlite*
+├── .gitignore            .env, the cache, storage/, build/, dist/, *.sqlite*
 ├── ui/
 │   ├── pages/            pages: ui/pages/index.lynroc is /, ui/pages/layout.lynroc goes around them
 │   └── components/       components the pages use
@@ -19,6 +19,8 @@ my-app/
     ├── app.sqlite        the SQLite database (made at the first start, not in git)
     └── migrations/       migrations, run in the order of their names
 ```
+
+`--minimal` makes one page and no `"auth"` in `lyn.json`; `--api` makes `ui/api/ping.lynroc` in place of the pages. Without an option there is a sign-in: `ui/account.lynroc`, the pages `login`, `register` and `dashboard`, and the migration of the table `users`. `--saas` adds the pages `projects` and `settings` and the migration of `projects`. `--preset=saas` is the same as `--saas`. The folder has to be empty, but for what a new repository has: `.git`, `README.md`, `LICENSE` and a `.gitignore`, which gets the lines that it lacks.
 
 What the app writes while it runs is made when it is needed: `storage/` for [files](uploads-and-storage.md), `.lyn-cache/` for what was compiled, the [cache](cache.md), `mail.log` and what [Studio](studio.md) keeps.
 
@@ -44,6 +46,7 @@ A source file ends in `.lynroc` or in `.lroc`: `card.lynroc` and `card.lroc` are
     "navigation": "spa",
     "database": "database/app.sqlite",
     "migrations": "database/migrations",
+    "auth": { "table": "users" },
     "port": 8080
 }
 ```
@@ -58,7 +61,7 @@ Every key may be left out; the default is used then. A key with a value of the w
 | `components` | Where `lynroc ui:add`, Studio's UI kit and its generator put components | `ui/components` |
 | `extension` | What new source files end in: `"lynroc"` or `"lroc"`. Files of both are always read | `"lynroc"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | What was compiled, the cache's files, `mail.log` | `.lyn-cache` |
+| `cache` | What was compiled, the cache's files, `mail.log`: a folder of its own. `lynroc clear` deletes only what Lyn made in it, and nothing at all when it is a folder of the app | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"mpa"`; new apps say `"spa"` |
 | `database` | The SQLite database, or `":memory:"` | in memory |
 | `migrations` | The migrations folder: `lynroc migrate`, Studio's Migrations tab | `database/migrations` |

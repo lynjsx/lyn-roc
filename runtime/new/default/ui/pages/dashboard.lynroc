@@ -1,0 +1,12 @@
+# Only for who is signed in: everybody else is sent to /login
+# @Auth
+Dashboard! : Val => Html
+Dashboard! = |_props| {
+    user = Auth.user!({})
+    Lyn.page_title!("Dashboard")
+    <section>
+        <h1>Hello, {user.get("name")}</h1>
+        <p>You are signed in as {user.get("email")}. This page is ui/pages/dashboard.lynroc.</p>
+        <button type="button" onClick={|| { Account.sign_out!({}); navigate("/login") }}>Sign out</button>
+    </section>
+}

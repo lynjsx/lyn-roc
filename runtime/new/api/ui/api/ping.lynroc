@@ -1,0 +1,14 @@
+# GET /api/ping. An app without pages: every .lynroc file below ui/ may have addresses.
+# @Route("GET", "/api/ping")
+api_ping! : {} => Val
+api_ping! = |{}| Lyn.obj([("ok", Lyn.bool(True)), ("time", Lyn.int(Lyn.now!({})))])
+
+# POST /api/greet with {"name": "Ann"}
+# @Route("POST", "/api/greet")
+# @RateLimit(60, 60)
+api_greet! : {} => Val
+api_greet! = |{}| {
+    name = Lyn.get_str(Http.body!({}), "name", "")
+    if name.is_empty() { return Lyn.throw!(422, "Send a name") }
+    Lyn.obj([("message", Lyn.str("Hello, ${name}"))])
+}

@@ -1,10 +1,10 @@
 # Limits
 
-Lyn Roc is version 0.1.1 and **incubating: early, not security-reviewed, may change**. It is tested, but nobody has built on it yet. This page says what isn't there, and what behaves in a way you might not expect.
+Lyn Roc is version 0.2.0 and **incubating: early, not security-reviewed, may change**. It is tested, but nobody has built on it yet. This page says what isn't there, and what behaves in a way you might not expect.
 
 It was made with **Roc 0.1.0** (the release of 2026-11-30, `roc version` says `Roc compiler version 0.1.0`). Roc still changes. Another version may not compile `platform/`, and an app must be built with the version that Lyn Roc was tried with.
 
-It is built and tested on macOS with Apple silicon and on Linux (Ubuntu 24.04, x86-64). It is written for Linux on ARM too, but nobody has tried that yet.
+It is built and tested on macOS with Apple silicon and on Linux (Ubuntu 24.04, x86-64). A new app was made, run and built on Linux on ARM too; the tests haven't run there.
 
 ## Not there
 

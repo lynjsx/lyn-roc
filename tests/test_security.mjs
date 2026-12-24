@@ -315,7 +315,7 @@ try {
   const home = await ask(s, '/');
   check(home.headers['x-content-type-options'] === 'nosniff' && /DENY|SAMEORIGIN/.test(home.headers['x-frame-options']) && home.headers['referrer-policy'] && home.headers['cross-origin-opener-policy'] && /base-uri 'self'; object-src 'none'; frame-ancestors 'none'/.test(home.headers['content-security-policy']), 'H-05: the security headers', home.headers);
   check(!home.headers['set-cookie'], 'who only looks gets no cookie', home.headers['set-cookie']);
-  check(!/lynroc|0\.1\.\d/i.test(JSON.stringify(home.headers) + (await ask(s, '/_lyn/health')).text), 'H-04: no version in the headers or in /_lyn/health', [home.headers, (await ask(s, '/_lyn/health')).text]);
+  check(!/lynroc|0\.[1-9]\d*\.\d/i.test(JSON.stringify(home.headers) + (await ask(s, '/_lyn/health')).text), 'H-04: no version in the headers or in /_lyn/health', [home.headers, (await ask(s, '/_lyn/health')).text]);
   const mia3 = await as(s, 3), mine = await ask(s, '/', { headers: { Cookie: mia3 } });
   check(mine.text.includes('Mia') && /private|no-store/.test(mine.headers['cache-control']), 'H-39: no cache keeps the page of an account', mine.headers['cache-control']);
   for (const u of ['/%73taff', '/staff/', '//staff', '/./staff', '/x/../staff']) check((await ask(s, u, { headers: { Cookie: mia3 } })).status >= 300, `H-39: ${u} is no way around a guard`);
@@ -469,8 +469,8 @@ for (const [what, above, message] of [['a permission nobody has', '@Permission("
   const files = (await run(['-C', ROOT, 'ls-files', '--cached', '--others', '--exclude-standard'], { bin: 'git' })).out.trim().split('\n').filter(f => !f.startsWith('old/') && fs.existsSync(path.join(ROOT, f)));
   check(files.length > 100 && !files.some(f => /(^|\/)\.env($|\.)(?!example)/.test(f) || /\.(sqlite|pem|key)$/.test(f)), 'H-33: no secrets and no databases among the files', files.filter(f => /\.env|sqlite|pem|key$/.test(f)));
   for (const f of ['.env', 'examples/board/.env', 'examples/board/database/app.sqlite']) check((await run(['-C', ROOT, 'check-ignore', '-q', f], { bin: 'git' })).code === 0, `H-33: git leaves ${f} out`);
-  for (const f of ['runtime/dist/lyn.js', 'runtime/new/ui/pages/index.lynroc', 'src/main.c', 'platform/Val.roc', '.env.example']) check((await run(['-C', ROOT, 'check-ignore', '-q', f], { bin: 'git' })).code === 1, `and not ${f}`);
-  check(/^\.env$/m.test(read('runtime/new/gitignore')), 'H-33: a new project keeps .env out of git');
+  for (const f of ['runtime/dist/lyn.js', 'runtime/new/default/ui/pages/index.lynroc', 'src/main.c', 'platform/Val.roc', '.env.example']) check((await run(['-C', ROOT, 'check-ignore', '-q', f], { bin: 'git' })).code === 1, `and not ${f}`);
+  check(/^\.env$/m.test(read('runtime/new/common/gitignore')), 'H-33: a new project keeps .env out of git');
   const home = files.filter(f => !/\.(png|svg|o)$/.test(f) && /\/(Users|home)\/[a-z]|\/Volumes\//.test(read(f)) && !/^tests\/test_security/.test(f));
   same(home, [], 'no paths of the computer it was written on');
   const flow = read('.github/workflows/tests.yml');

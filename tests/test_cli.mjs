@@ -10,11 +10,12 @@ const fresh = name => { const d = path.join(TMP, name); fs.rmSync(d, { recursive
 const KEY = '7f3kq9vx2mzp8wtr5ynb4hjd6gsl1cae0uXQ';
 
 // ---- Options ----
-for (const [args, says] of [[['nonsense'], /nonsense/], [['serve', '--prot=1'], /--prot/], [['serve', '--port=99999'], /port/i], [['serve', '--port=x'], /port/i], [['new'], /Usage/], [['check', path.join(TMP, 'nowhere')], /nowhere/], [['ui:add', 'Nothing', TMP], /no Nothing/], [['ui:add', '../new/lyn', TMP], /no /]]) {
+for (const [args, says] of [[['nonsense'], /nonsense/], [['serve', '--prot=1'], /--prot/], [['serve', path.join(ROOT, 'examples/site'), '--port=99999'], /port/i], [['serve', path.join(ROOT, 'examples/site'), '--port=x'], /port/i], [['new'], /Usage/], [['check', path.join(TMP, 'nowhere')], /nowhere/], [['ui:add', 'Nothing', path.join(ROOT, 'examples/site')], /no Nothing/], [['ui:add', '../new/lyn', path.join(ROOT, 'examples/site')], /no /]]) {
   const r = await run(args);
-  check(r.code !== 0 && says.test(r.out), `lynroc ${args.join(' ')}`.replace(TMP, '...'), r.out.slice(0, 300));
+  check(r.code !== 0 && says.test(r.out), `lynroc ${args.join(' ')}`.replace(TMP, '...').replace(ROOT, '...'), r.out.slice(0, 300));
 }
-check(/^lynroc 0\.1\.1/.test((await run(['version'])).out), 'lynroc version');
+const version = fs.readFileSync(path.join(ROOT, 'src/lyn_core.h'), 'utf8').match(/LYN_ROC_VERSION "(.+)"/)[1];
+check(/ \d+\.\d+\.\d+$/.test(version) && (await run(['version'])).out.startsWith(version), 'lynroc version');
 
 // ---- lynroc new, and the kit ----
 {

@@ -1,0 +1,64 @@
+# @Auth
+Settings! : Val => Html
+Settings! = |_props| {
+    user = Auth.user!({})
+    name = State.use!("name", user.get("name"))
+    old = State.use!("old", "")
+    password = State.use!("password", "")
+    said = State.use!("said", "")
+    error = State.use!("error", "")
+    Lyn.page_title!("Settings")
+    <section>
+        <h1>Your settings</h1>
+        <p>{user.get("email")}</p>
+        <form onSubmit={|e| {
+            e.preventDefault()
+            wrong = rename_me!(name)
+            $error = wrong
+            $said = if wrong == "" { "Saved." } else { "" }
+        }}>
+            <label>Name <input type="text" name="name" required value={name} onInput={|e| { $name = e.target.value }} /></label>
+            <button type="submit">Save</button>
+        </form>
+        <form onSubmit={|e| {
+            e.preventDefault()
+            wrong = change_password!(old, password)
+            $said = ""
+            $error = wrong
+            if wrong == "" { navigate("/login") }
+        }}>
+            <label>Password now <input type="password" name="old" autocomplete="current-password" required value={old} onInput={|e| { $old = e.target.value }} /></label>
+            <label>New password, 8 characters or more <input type="password" name="password" autocomplete="new-password" minlength="8" required value={password} onInput={|e| { $password = e.target.value }} /></label>
+            <button type="submit">Change password</button>
+        </form>
+        {if said != "" { <p>{said}</p> } else { "" }}
+        {if error != "" { <p role="alert">{error}</p> } else { "" }}
+        <p><a href="/dashboard">Dashboard</a></p>
+    </section>
+}
+
+# These give what the page shows: a sentence that says what is wrong, or "" when it went well.
+
+# @Rpc
+# @Auth
+# @RateLimit(20, 60)
+rename_me! : Str => Str
+rename_me! = |name| {
+    if name.trim().is_empty() or name.count_utf8_bytes() > 80 { return "A name of up to 80 characters, please" }
+    _ = Db.exec!("UPDATE users SET name = ? WHERE id = ?", [Lyn.str(name.trim()), Auth.user!({}).get("id")])
+    ""
+}
+
+# It signs the account out everywhere, here too
+# @Rpc
+# @Auth
+# @RateLimit(5, 300)
+change_password! : Str, Str => Str
+change_password! = |old, password| {
+    id = Auth.user!({}).get("id")
+    if !Auth.verify_password!(old, Db.scalar!("SELECT password_hash FROM users WHERE id = ?", [id])) { return "The password now is another one" }
+    if password.count_utf8_bytes() < 8 or password.count_utf8_bytes() > 200 { return "The new password needs 8 characters or more" }
+    _ = Db.exec!("UPDATE users SET password_hash = ? WHERE id = ?", [Lyn.str(Auth.hash_password!(password)), id])
+    Auth.end_sessions!(id)
+    ""
+}

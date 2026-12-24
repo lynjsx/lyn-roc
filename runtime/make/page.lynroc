@@ -1,0 +1,7 @@
+__NAME__! : Val => Html
+__NAME__! = |_props| {
+    Lyn.page_title!("__TITLE__")
+    <section>
+        <h1>__TITLE__</h1>
+    </section>
+}

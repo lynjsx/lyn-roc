@@ -1,0 +1,25 @@
+Register! : Val => Html
+Register! = |_props| {
+    if !Auth.user!({}).is_null() { return Http.redirect!("/dashboard") }
+    name = State.use!("name", "")
+    email = State.use!("email", "")
+    password = State.use!("password", "")
+    error = State.use!("error", "")
+    Lyn.page_title!("Sign up")
+    <section>
+        <h1>Sign up</h1>
+        <form onSubmit={|e| {
+            e.preventDefault()
+            wrong = Account.register!(name, email, password)
+            $error = wrong
+            if wrong == "" { navigate("/dashboard") }
+        }}>
+            <label>Name <input type="text" name="name" autocomplete="name" required value={name} onInput={|e| { $name = e.target.value }} /></label>
+            <label>Email <input type="email" name="email" autocomplete="username" required value={email} onInput={|e| { $email = e.target.value }} /></label>
+            <label>Password, 8 characters or more <input type="password" name="password" autocomplete="new-password" minlength="8" required value={password} onInput={|e| { $password = e.target.value }} /></label>
+            <button type="submit">Sign up</button>
+        </form>
+        {if error != "" { <p role="alert">{error}</p> } else { "" }}
+        <p>You have an account? <a href="/login">Sign in</a></p>
+    </section>
+}

@@ -1,0 +1,14 @@
+# Only for who is signed in: everybody else is sent to /login
+# @Auth
+Dashboard! : Val => Html
+Dashboard! = |_props| {
+    user = Auth.user!({})
+    mine = Db.scalar!("SELECT COUNT(*) FROM projects WHERE user_id = ?", [user.get("id")])
+    Lyn.page_title!("Dashboard")
+    <section>
+        <h1>Hello, {user.get("name")}</h1>
+        <p>You have {mine} projects.</p>
+        <p><a href="/projects">Your projects</a> · <a href="/settings">Your settings</a></p>
+        <button type="button" onClick={|| { Account.sign_out!({}); navigate("/login") }}>Sign out</button>
+    </section>
+}

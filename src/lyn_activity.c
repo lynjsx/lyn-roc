@@ -7,6 +7,7 @@
 #include "lyn_crypto.h"
 #include "lyn_devtools.h"
 #include "lyn_lang.h"
+#include "lyn_project.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -319,13 +320,19 @@ static void machine(char out[256]) {
     gethostname(out, 255);
 }
 
+/* Only what has the name of one is deleted: with "cache": "." studio/ may be a folder of the app */
+static bool mail_file(const LynApp *app, const char *name) {
+    char rel[300];
+    return (size_t)snprintf(rel, sizeof(rel), "studio/mail/%s", name) < sizeof(rel) && lyn_cache_made(app->paths->cache, rel);
+}
+
 static void clear_mails(const LynApp *app) {
     char dir[PATH_MAX], p[PATH_MAX + 300];
     if (!folder_name(app, "mail", dir, sizeof(dir)) || !is_private(dir)) return;
     LynVal *files = names_in(dir, "");
     for (size_t i = 0; i < lyn_arr_len(files); i++) {
         const char *name = lyn_as_str(lyn_arr_get(files, i), "");
-        if (*name == '.') continue;
+        if (!mail_file(app, name)) continue;
         snprintf(p, sizeof(p), "%s/%s", dir, name);
         unlink(p);
     }
@@ -378,7 +385,7 @@ static LynVal *prune_mails(const LynApp *app) {
     for (size_t i = lyn_arr_len(files); i > 0; i--) {
         const char *name = lyn_as_str(lyn_arr_get(files, i - 1), "");
         struct stat st;
-        if (*name == '.' || (size_t)snprintf(p, sizeof(p), "%s/%s", dir, name) >= sizeof(p) || lstat(p, &st) != 0) continue;
+        if (!mail_file(app, name) || (size_t)snprintf(p, sizeof(p), "%s/%s", dir, name) >= sizeof(p) || lstat(p, &st) != 0) continue;
         if (!ends_with(name, ".json")) { /* one that is being written, or was when its process died */
             if (strstr(name, ".tmp.") && time(NULL) - st.st_mtime > 60) unlink(p);
             continue;

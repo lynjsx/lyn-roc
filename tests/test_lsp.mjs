@@ -77,7 +77,7 @@ try {
   same(lines(await s.open(maths, MATHS + '\nthrice : I64 -> I64\nthrice = |n| n * 3\n')), [], 'another file, changed in the editor');
   same(lines(await s.open(index, PAGE('    k = Maths.thrice(3)'))), [], 'its new function is known before it is saved');
   // The examples, and many changes in a row: one check, for the last text
-  for (const page of ['examples/site/ui/pages/index.lynroc', 'runtime/new/ui/pages/index.lynroc']) {
+  for (const page of ['examples/site/ui/pages/index.lynroc', 'runtime/new/default/ui/pages/index.lynroc']) {
     const file = path.join(ROOT, page);
     same(lines(await s.open(file, fs.readFileSync(file, 'utf8'))), [], `${page}: nothing`);
   }
