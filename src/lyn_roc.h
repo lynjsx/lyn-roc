@@ -22,5 +22,6 @@ void    lyn_roc_init(LynReqCtx *rc, const char *name);
 
 /* For how many seconds the app has been in its present call. One call runs at a time, so an endless one stops everybody */
 long    lyn_roc_busy(void);
+pthread_t lyn_roc_who(void); /* the thread that does it */
 
 #endif

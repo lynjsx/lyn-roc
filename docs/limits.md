@@ -4,7 +4,7 @@ Lyn Roc is version 0.1.0 and **incubating: early, not security-reviewed, may cha
 
 It was made with **Roc 0.1.0** (the release of 2026-11-30, `roc version` says `Roc compiler version 0.1.0`). Roc still changes. Another version may not compile `platform/`, and an app must be built with the version that Lyn Roc was tried with.
 
-It has been built and tested on macOS with Apple silicon only. It is written for Linux too (x86-64 and ARM), but nobody has tried that yet.
+It is built and tested on macOS with Apple silicon and on Linux (Ubuntu 24.04, x86-64). It is written for Linux on ARM too, but nobody has tried that yet.
 
 ## Not there
 
@@ -35,7 +35,11 @@ It has been built and tested on macOS with Apple silicon only. It is written for
 | Sessions | 12 hours without a visit, 7 days at most |
 
 - **One call of the app runs at a time.** Requests are read and answered side by side, but your Roc code and its questions to the database wait for each other. A slow function makes everybody wait: put the work into a [job](queue-and-schedule.md) and run `queue:work` apart.
-- A call that takes longer than `LYN_MAX_SECONDS`, or a recursion without an end, ends the process that serves the app. Another one starts at once, but requests of that moment are lost.
+- A call that takes longer than `LYN_MAX_SECONDS`, or a recursion without an end, ends the process that serves the app, and the server starts another one:
+  - After a page or a function that did it, at once, however often that happens. Who asked for it gets status 500. Visitors whose turn hadn't come get 503 with `Retry-After`; those who arrive in between wait a moment.
+  - After a job or a scheduled function that did it, at once too, but that process runs jobs and scheduled functions only after 1 second, then 2, 4 and so on, up to 30. A function that was due in this minute doesn't run again in it.
+  - When the process ends before it can answer anybody (`# @Init` goes wrong, say), after 1 second, 2, 4 and so on, up to 30. Visitors meanwhile get 503 with `Retry-After`. In development a changed file ends the wait. An app that never started isn't tried without end: the server says why and ends.
+  - A connection can still be cut off without an answer: when the system ends the process (`kill -9`, no memory left), or while an answer or a live connection was on its way.
 - HTTP/1.1. No TLS, no HTTP/2, no compression: that is the work of the web server in front of it.
 - Limits, the cache in memory and live channels belong to one process.
 - A tunnel such as `ssh -R` can make a visitor look like one at this computer: see [Lyn Studio](studio.md#who-can-open-it).

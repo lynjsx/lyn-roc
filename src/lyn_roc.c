@@ -32,6 +32,7 @@ struct LynRoc { void *dl; Dispatch call; };
 static jmp_buf g_out;
 static bool    g_in;
 static _Atomic long g_began; /* when the present call began, 0 between calls */
+static pthread_t g_who;      /* the thread of the last call */
 static char    g_why[2000];
 enum { OUT_CRASH = 1, OUT_END };
 
@@ -434,6 +435,8 @@ long lyn_roc_busy(void) {
     return t ? (long)time(NULL) - t : 0;
 }
 
+pthread_t lyn_roc_who(void) { return g_who; }
+
 /* The answer belongs to the caller; NULL when the call ended without one */
 static char *call(LynReqCtx *rc, const char *kind, const char *name, const char *args, const char *extra, size_t *len) {
     LynRoc *r = rc && rc->app ? rc->app->roc : NULL;
@@ -443,6 +446,7 @@ static char *call(LynReqCtx *rc, const char *kind, const char *name, const char 
     lyn_set_cur_rc(rc);
     char *volatile out = NULL;
     g_why[0] = g_at[0] = '\0';
+    g_who = pthread_self();
     atomic_store(&g_began, (long)time(NULL));
     int how = setjmp(g_out);
     if (how == 0) {

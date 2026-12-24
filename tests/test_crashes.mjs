@@ -1,0 +1,218 @@
+// A program that ends its worker again and again: the site goes on answering.
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { LYNROC, app, ask, check, done, rpc, run, same, serve, sleep, view } from './lib.mjs';
+
+// what ends a process in Roc: a recursion without an end, and a call without an end after LYN_MAX_SECONDS
+const deeper = 'deeper : I64 -> I64\ndeeper = |n| if n < 0 { 0 } else { 1 + deeper(n + 1) }\n';
+const CRASH = 'deeper(Lyn.str(Env.get!("FROM", "1")).to_i64(1))';
+// (Roc has no way to wait: the database does)
+const WAIT = 'Db.scalar!("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000000) SELECT max(i) FROM n", [])';
+const files = {
+  'ui/pages/index.lynroc': view('Index', '', '<p>all is well</p>', '# @Page("/")'),
+  'ui/pages/Crash.lynroc': `${deeper}\n${view('Crash', `n = ${CRASH}`, '<p>{n.to_str()}</p>', '# @Page("/crash")')}`,
+  'ui/Api.lynroc': `${deeper}
+# "late" while others wait for their turn
+# @Route("GET", "/late")
+late! : {} => Val
+late! = |{}| {
+    _ = ${WAIT}
+    Lyn.int(${CRASH})
+}
+
+# @Rpc
+# @Public
+forever! : I64 => I64
+forever! = |n| {
+    var $i = n
+    while $i >= 0 { $i = ($i + 1) % 1000 }
+    $i
+}
+
+# @Route("GET", "/jobs")
+jobs! : {} => Val
+jobs! = |{}| {
+    _ = Queue.push!("bad", Lyn.obj([]))
+    _ = Queue.push!("bad", Lyn.obj([]))
+    _ = Queue.push!("bad", Lyn.obj([]))
+    _ = Queue.push!("bad", Lyn.obj([]))
+    _ = Queue.push!("bad", Lyn.obj([]))
+    _ = Queue.push!("bad", Lyn.obj([]))
+    Lyn.int(Queue.push!("good", Lyn.obj([])))
+}
+
+# @Job("bad")
+bad! : Val => Str
+bad! = |_payload| (${CRASH}).to_str()
+
+# @Job("good")
+good! : Val => Str
+good! = |_payload| {
+    _ = Db.exec!("INSERT INTO ran (n) VALUES (1)", [])
+    "done"
+}
+`,
+  // goes wrong at the start while there is a row in "trouble"
+  'ui/Start.lynroc': `${deeper}
+# @Init
+start! : {} => {}
+start! = |{}| {
+    _ = Db.exec!("CREATE TABLE IF NOT EXISTS trouble (n INTEGER)", [])
+    _ = Db.exec!("CREATE TABLE IF NOT EXISTS ran (n INTEGER)", [])
+    if Db.scalar!("SELECT COUNT(*) FROM trouble", []).to_i64(0) > 0 { Lyn.log!((${CRASH}).to_str()) } else { {} }
+}
+`,
+};
+const clock = `
+# @Schedule("* * * * *")
+clock_tick! : {} => {}
+clock_tick! = |{}| {
+    _ = Db.exec!("INSERT INTO ran (n) VALUES (strftime('%s','now') / 60)", [])
+    if Db.scalar!("SELECT COUNT(*) FROM ran", []).to_i64(0) == 1 { Lyn.log!((${CRASH}).to_str()) } else { {} }
+}
+`;
+const api = 'ui/Api.lynroc', boot = 'ui/Start.lynroc';
+const dir = app('crashes', files, { database: 'database/app.sqlite' });
+const sql = async (q, where = dir) => (await run(['-batch', path.join(where, 'database/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
+const SLOW = /\/asan\//.test(LYNROC) ? 6 : 1; // with sanitizers each crash is described at length first, and ends in another way
+const ends = s => (s.log.match(/the worker ended/g) || []).length;
+const get = async (s, url, options) => { const t = Date.now(), r = await ask(s, url, options).catch(e => ({ status: e.code || e.message, headers: {}, text: '' })); return { ...r, ms: Date.now() - t }; };
+const until = async (ok, ms = 20000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await ok()) return true; await sleep(50); } return false; };
+const KEY = { LYN_ENV: 'production', APP_KEY: 'a'.repeat(64) };
+
+/** A request that takes 250 ms to send: the status that came back, or the error that took it away */
+const slowly = port => new Promise(over => {
+  const c = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+  let out = '', bad = '', n = 0;
+  c.on('connect', () => {
+    c.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 80000\r\n\r\n');
+    const t = setInterval(() => { if (bad || ++n > 10) { clearInterval(t); c.end(); } else c.write('x'.repeat(8000)); }, 25);
+  });
+  c.on('data', d => { out += d; });
+  c.on('error', e => { bad = e.code; });
+  c.on('close', () => over(bad || Number(out.match(/^HTTP\/1\.1 (\d+)/)?.[1] || 0)));
+});
+/** One of them every 30 ms until ok(); how many had which end */
+const slow_ones = async (port, ok) => { const all = []; for (const end = Date.now() + 15000; Date.now() < end && !ok(); await sleep(30)) all.push(slowly(port)); const n = {}; for (const r of await Promise.all(all)) n[r] = (n[r] || 0) + 1; return n; };
+
+for (const production of [true, false]) {
+  const mode = production ? 'production' : 'development';
+  await sql('DROP TABLE IF EXISTS trouble').catch(() => {});
+  const s = await serve(dir, { env: { LYN_MAX_SECONDS: '2', ...(production ? KEY : {}) } });
+  try {
+    // the same page again and again, also as the first thing that a new worker does
+    const slow = [], from = Date.now();
+    for (let i = 0; i < 12; i++) {
+      const bad = await get(s, '/crash');
+      if (bad.status !== 500) slow.push(['/crash', bad.status, bad.ms]);
+      if (i % 3 === 0) continue;
+      const good = await get(s, '/');
+      if (good.status !== 200 || good.ms > 3000 * SLOW) slow.push(['/', good.status, good.ms]);
+    }
+    same(slow, [], `${mode}: a page that ends its worker twelve times: every visitor gets an answer at once`);
+    check(Date.now() - from < 20000 * SLOW, `${mode}: and nobody waits longer each time`, `${Date.now() - from} ms`);
+    await until(() => ends(s) === 12);
+    same(ends(s), 12, `${mode}: one new worker for each`);
+    await sleep(700);
+    same([ends(s), (await get(s, '/')).status], [12, 200], `${mode}: and none without a reason`);
+
+    // a call without an end: who asked for it reads that it failed, who waits for it that they should come back
+    const endless = rpc(s, 'Api.forever', [1]).then(r => r.status, e => e.code);
+    await sleep(300);
+    const beside = await get(s, '/');
+    same([await endless, beside.status, beside.headers['retry-after'], (await get(s, '/')).status], [500, 503, '1', 200], `${mode}: a call that takes too long`);
+    check(SLOW > 1 || /ended \((Bus error|Segmentation fault)[^]*ended \(exit code 93\)/.test(s.log), `${mode}: the terminal names both`, s.log.slice(-600));
+
+    // who waits for their turn when that happens reads that they should come back, and doesn't stay without an answer
+    const late = get(s, '/late');
+    await sleep(200);
+    const waiting = await Promise.all([get(s, '/'), get(s, '/', { method: 'HEAD' }), get(s, '/crash'), ...Array.from({ length: 20 }, () => get(s, '/'))]);
+    same([(await late).status, waiting.map(r => [r.status, r.headers['retry-after'], r.ms < 3000]).filter(w => String(w) !== '503,1,true')], [500, []], `${mode}: visitors whose turn doesn't come`);
+    check(await until(async () => (await get(s, '/')).status === 200), `${mode}: and the next worker serves them`);
+
+    // who is still sending when the worker ends keeps the answer too
+    const before_it = ends(s), last_one = get(s, '/late');
+    await sleep(100);
+    const sent = await slow_ones(s.port, () => ends(s) > before_it);
+    same([(await last_one).status, sent[503] > 0, Object.keys(sent).filter(k => !/^\d+$/.test(k) || k === '0')], [500, true, []], `${mode}: visitors who are still sending when a worker ends`);
+    check(await until(async () => (await get(s, '/')).status === 200), `${mode}: and they are served again`);
+
+    // two ask for that page without a pause: the others are served, or read that they should come back, but never wait
+    const other = {}, end = Date.now() + 3000;
+    let worst = 0;
+    await Promise.all([...[1, 2].map(async () => { while (Date.now() < end) await get(s, '/crash'); }), ...[1, 2, 3].map(async () => {
+      while (Date.now() < end) { const r = await get(s, '/'); worst = Math.max(worst, r.ms); const k = r.status === 503 && r.headers['retry-after'] !== '1' ? 'no Retry-After' : r.status; other[k] = (other[k] || 0) + 1; await sleep(10); }
+    })]);
+    const cut = Object.entries(other).reduce((n, [k, v]) => n + (k === '200' || k === '503' ? 0 : v), 0);
+    const answered = (other[200] || 0) + (other[503] || 0); // (how many of them 200 depends on who comes first after each start)
+    check(answered > 10 && cut <= Math.max(1, answered / 50) && worst < 3000, `${mode}: while others ask for it all the time, visitors get an answer`, `${JSON.stringify(other)}, ${worst} ms`);
+    check(await until(async () => (await get(s, '/')).status === 200), `${mode}: and afterwards all is well`);
+
+    // jobs that end their worker wait longer each time, the site doesn't
+    same((await get(s, '/jobs')).status, 200, `${mode}: jobs are queued`);
+    const before = ends(s), odd = [];
+    let asked = 0;
+    for (const end = Date.now() + 6000; Date.now() < end; asked++) { const r = await get(s, '/'); if (![200, 503].includes(r.status) || r.ms > 3000) odd.push([r.status, r.ms]); await sleep(50); }
+    same(odd, [], `${mode}: the site answers while jobs end one worker after the other`);
+    const n = ends(s) - before;
+    check(asked > 20 && n >= 2 && n <= 4, `${mode}: the jobs wait 1, 2, 4 seconds`, `${n} in 6 s\n${s.log.slice(-900)}`);
+    check(/starting another one; jobs and scheduled tasks wait 2 s/.test(s.log), `${mode}: the terminal says so`, s.log.slice(-900));
+    await sql('DELETE FROM lyn_jobs');
+
+    // an app that goes wrong while it starts: not started without end, and visitors are told
+    await sql('INSERT INTO trouble VALUES (1)');
+    const had = ends(s);
+    await get(s, '/crash');
+    check(await until(() => ends(s) >= had + 2), `${mode}: the next worker doesn't start`, s.log.slice(-900));
+    await sleep(150);
+    const told = await get(s, '/');
+    same([told.status, told.ms < 1000, /^[1-9]\d*$/.test(told.headers['retry-after'] || ''), told.headers['cache-control'], /starting again/.test(told.text)], [503, true, true, 'no-store', true], `${mode}: visitors read at once that they should come back`);
+    // who is still sending when the wait ends keeps the answer
+    const sending = await slow_ones(s.port, () => ends(s) >= had + 3);
+    same(Object.keys(sending), ['503'], `${mode}: also who is still sending when the next worker starts`);
+    // an answer to HEAD has no body, a big body doesn't take the answer away, and who says nothing holds nobody up
+    const mute = Array.from({ length: 100 }, () => { const c = net.connect(s.port, '127.0.0.1'); c.on('error', () => {}); return c; });
+    const seen = { 503: 0 };
+    for (let i = 0; i < 40; i++) { const r = await get(s, '/', i % 2 ? { method: 'HEAD' } : { method: 'POST', body: 'x'.repeat(300000), headers: { 'Content-Type': 'application/json' } }); seen[r.ms > 4000 ? 'late' : r.status] = (seen[r.ms > 4000 ? 'late' : r.status] || 0) + 1; await sleep(20); }
+    mute.forEach(c => c.destroy());
+    same(seen, { 503: 40 }, `${mode}: every kind of request gets it`);
+    await sleep(2500);
+    const starts = ends(s) - had - 1;
+    check(starts >= 2 && starts <= 4, `${mode}: it waits longer from start to start`, `${starts}\n${s.log.slice(-900)}`);
+    if (production) await sql('DELETE FROM trouble');
+    else {
+      // the developer mends it: that is tried at once, however long the wait is by now
+      await until(() => /another one in (4|8) s/.test(s.log.slice(s.log.lastIndexOf('the worker ended'))), 30000);
+      const file = path.join(dir, boot);
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('to_i64(0) > 0', 'to_i64(0) > 1000'));
+      check(await until(async () => (await get(s, '/')).status === 200, 60000), `${mode}: a changed file ends the wait`, s.log.slice(-900));
+      check(/Changed: starting again\n$/.test(s.log), `${mode}: and the terminal says so`, s.log.slice(-300));
+    }
+    check(await until(async () => (await get(s, '/')).status === 200), `${mode}: afterwards the site answers again`, s.log.slice(-900));
+    const last = await get(s, '/crash'), next = await get(s, '/');
+    same([last.status, next.status, next.ms < 3000 * SLOW], [500, 200, true], `${mode}: and the waiting is forgotten`);
+  } finally { const t = Date.now(); await s.stop(); check(s.ended === 0 && Date.now() - t < 5000, `${mode}: it ends when asked`); }
+}
+
+// asked to end while it waits
+await sql('DELETE FROM trouble; DELETE FROM lyn_jobs');
+fs.writeFileSync(path.join(dir, boot), files[boot]);
+const s = await serve(dir, { env: { LYN_JOBS: 'off' } });
+await sql('INSERT INTO trouble VALUES (1)');
+await get(s, '/crash');
+await until(() => ends(s) >= 3);
+const t = Date.now();
+await s.stop();
+check(s.ended === 0 && Date.now() - t < 1000, 'it ends at once while it waits', Date.now() - t);
+
+// a task that ran in this minute, or ended its worker, isn't due again in the next worker
+const other = app('crashes-clock', { ...files, [api]: files[api] + clock }, { database: 'database/app.sqlite' });
+const c = await serve(other, { env: KEY });
+await until(() => ends(c) >= 1);
+for (let i = 0; i < 4; i++) { await get(c, '/crash'); await sleep(700); }
+await sleep(1000);
+await c.stop();
+const rows = (await sql('SELECT n, COUNT(*) FROM ran GROUP BY n', other)).split('\n');
+check(rows.length <= 2 && rows.every(r => /^\d+\|1$/.test(r)), 'a scheduled task runs once in a minute, however many workers that has', `${rows}\n${c.log.slice(-600)}`);
+done('Crashes');

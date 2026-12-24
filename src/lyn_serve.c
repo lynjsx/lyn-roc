@@ -2,7 +2,12 @@
  *
  * The compiled app runs as machine code in the worker's own process. A crash in Roc ends one request; if the
  * process itself goes wrong, only the worker ends: the parent still has the socket, starts another worker, and visitors who arrive in between wait a
- * moment. In development a changed source file ends the worker the same way, and the next one has the new code. */
+ * moment. In development a changed source file ends the worker the same way, and the next one has the new code.
+ *
+ * A page that ends its worker is asked for as often as somebody likes, so that never makes the others wait: the next
+ * worker starts at once (one start for each such request, so there is no loop). Only what goes wrong by itself waits,
+ * longer each time: jobs and scheduled tasks in a worker that serves visitors meanwhile, and an app that doesn't get as
+ * far as that, for which the parent answers. */
 #define _DARWIN_C_SOURCE
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -10,6 +15,7 @@
 #include "lyn_activity.h"
 #include "lyn_core.h"
 #include "lyn_devtools.h"
+#include "lyn_http.h"
 #include "lyn_project.h"
 #include "lyn_roc.h"
 #include "lyn_worker.h"
@@ -23,7 +29,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -32,12 +40,26 @@
 enum { EXIT_RELOAD = 90, EXIT_NO_START = 92, EXIT_STUCK = 93 };
 
 static volatile sig_atomic_t g_stop;
+static LynBegun *g_begun; /* shared with every worker */
+static LynLife *g_life;   /* the same, about the one that runs */
 static void on_stop(int sig) { (void)sig; g_stop = 1; }
 static void on_child(int sig) { (void)sig; }
 
 static void nap_ms(int ms) {
     struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
     nanosleep(&ts, NULL);
+}
+
+static int64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Memory that this process and those it starts have in common, or NULL */
+static void *shared_memory(size_t size) {
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
 }
 
 void lyn_print_errors(const LynVal *errors) {
@@ -109,8 +131,9 @@ static bool replaced(const LynDb *db, Replaced *before) {
 /* ---------------- The worker ---------------- */
 
 /* ready: a byte goes here when the app answers. alive: closed when the parent is gone. again: this isn't the first
- * worker; in development an app that doesn't compile then shows its errors in the browser until it does. */
-static int worker(const char *dir, int listen_fd, int ready, int alive, bool again) {
+ * worker; in development an app that doesn't compile then shows its errors in the browser until it does.
+ * jobs_at: jobs and scheduled tasks wait until then (now_ms). */
+static int worker(const char *dir, int listen_fd, int ready, int alive, bool again, int64_t jobs_at) {
     uint64_t seen = sources(dir), last = seen;
     LynVal *errors = NULL;
     LynApp *app = lyn_app_load(dir, &errors);
@@ -122,10 +145,14 @@ static int worker(const char *dir, int listen_fd, int ready, int alive, bool aga
     } else lyn_free(errors);
     bool dev = !lyn_env_is_prod(&app->env);
     lyn_activity_keep(app);
+    app->schedule.begun = g_begun;
+    app->life = g_life;
     if (dev) { lyn_activity_renew(app); lyn_activity_prune(app); }
+    lyn_server_last_words(); /* first: the first request may end it */
     LynServer *srv = lyn_server_start_fd(app, listen_fd);
     if (!srv) return EXIT_NO_START;
-    LynWorker *jobs = app->error_page || !strcmp(lyn_env_get(&app->env, "LYN_JOBS", "on"), "off") ? NULL : lyn_worker_start(app);
+    bool has_jobs = !app->error_page && strcmp(lyn_env_get(&app->env, "LYN_JOBS", "on"), "off") != 0;
+    LynWorker *jobs = NULL;
     ssize_t w = write(ready, "k", 1);
     (void)w;
     close(ready);
@@ -135,8 +162,10 @@ static int worker(const char *dir, int listen_fd, int ready, int alive, bool aga
     long most = strtol(lyn_env_get(&app->env, "LYN_MAX_SECONDS", "60"), NULL, 10);
     if (most < 1 || most > 86400) most = 60;
     while (!g_stop) {
+        if (has_jobs && !jobs && now_ms() >= jobs_at) has_jobs = (jobs = lyn_worker_start(app)) != NULL;
         if (lyn_roc_busy() > most) {
             fprintf(stderr, "[lyn] one call of the app has taken more than %ld seconds (LYN_MAX_SECONDS), and nobody else gets an answer meanwhile: it is stopped\n", most);
+            lyn_server_say_last_words(lyn_roc_who());
             _exit(EXIT_STUCK);
         }
         struct pollfd pf = {alive, POLLIN, 0};
@@ -176,6 +205,99 @@ static void more_files(void) {
     if (setrlimit(RLIMIT_NOFILE, &r) != 0) perror("setrlimit");
 }
 
+/* While no worker runs: every visitor reads at once that they should come back, until ms are over, the program is asked to end,
+ * or, in development, a file changes (true). */
+typedef struct { int fd; int64_t until; bool told; } Caller;
+
+static void come_back(Caller *c, int64_t seconds) {
+    char head[8] = "", out[512];
+    ssize_t n = c->fd < 0 ? 0 : recv(c->fd, head, sizeof(head) - 1, 0);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
+    if (n > 0) {
+        n = send(c->fd, out, lyn_server_come_back(out, sizeof(out), (long long)seconds, strncmp(head, "HEAD ", 5) == 0), 0);
+        shutdown(c->fd, SHUT_WR);
+        c->told = true;
+        if (n > 0) return; /* closed when the rest of the request is read: earlier would take the answer back */
+    }
+    close(c->fd);
+    c->fd = -1;
+}
+
+static void read_on(Caller *c) {
+    char sink[16384];
+    ssize_t got = recv(c->fd, sink, sizeof(sink), 0);
+    if (got > 0 || (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))) return;
+    close(c->fd);
+    c->fd = -1;
+}
+
+static bool answer_meanwhile(int listen_fd, int64_t ms, const char *watch) {
+    enum { CALLERS = 64, HOLD_MS = 2000, FINISH_MS = 300 };
+    Caller callers[CALLERS];
+    struct pollfd pf[CALLERS + 1];
+    int64_t end = now_ms() + ms, look = now_ms() + 250;
+    uint64_t seen = watch ? sources(watch) : 0, last = seen;
+    bool changed = false;
+    void (*was)(int) = signal(SIGPIPE, SIG_IGN);
+    fcntl(listen_fd, F_SETFL, fcntl(listen_fd, F_GETFL, 0) | O_NONBLOCK);
+    for (int i = 0; i < CALLERS; i++) callers[i].fd = -1;
+    for (int64_t now; !g_stop && !changed && (now = now_ms()) < end;) {
+        int64_t left = end - now, seconds = (left + 999) / 1000;
+        for (int i = 0; i < CALLERS; i++) pf[i] = (struct pollfd){callers[i].fd, POLLIN, 0}; /* (poll passes over -1) */
+        pf[CALLERS] = (struct pollfd){listen_fd, POLLIN, 0};
+        int n = poll(pf, CALLERS + 1, left < 100 ? (int)left : 100);
+        now = now_ms();
+        for (int i = 0; i < CALLERS; i++) {
+            Caller *c = &callers[i];
+            if (c->fd < 0) continue;
+            if (n > 0 && pf[i].revents) {
+                if (c->told) read_on(c); else come_back(c, seconds);
+            }
+            if (c->fd >= 0 && now >= c->until) { close(c->fd); c->fd = -1; }
+        }
+        if (n > 0 && pf[CALLERS].revents) {
+            int fd = accept(listen_fd, NULL, NULL);
+            if (fd < 0) { if (errno == EMFILE || errno == ENFILE) nap_ms(50); }
+            else {
+                Caller *c = &callers[0]; /* a free place, or that of who is here longest */
+                for (int i = 0; i < CALLERS && c->fd >= 0; i++) if (callers[i].fd < 0 || callers[i].until < c->until) c = &callers[i];
+                if (c->fd >= 0) close(c->fd);
+                fcntl(fd, F_SETFD, FD_CLOEXEC);
+                fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+                *c = (Caller){fd, now + HOLD_MS, false};
+            }
+        }
+        if (watch && now >= look) { /* (two looks in a row, as in worker) */
+            uint64_t is = sources(watch);
+            changed = is != seen && is == last;
+            last = is;
+            look = now_ms() + 250;
+        }
+    }
+    /* The next worker waits a moment for those who have their answer and are still sending, or have just come: closed now,
+     * they would lose it */
+    for (int i = 0; i < CALLERS; i++) {
+        Caller *c = &callers[i];
+        if (c->fd >= 0 && !c->told) come_back(c, 1);
+        bool fresh = now_ms() < c->until - HOLD_MS + FINISH_MS; /* (its request may be on its way) */
+        if (c->fd >= 0 && !c->told && !fresh) { close(c->fd); c->fd = -1; }
+    }
+    for (int64_t left, until = now_ms() + FINISH_MS; !g_stop && (left = until - now_ms()) > 0;) {
+        int here = 0;
+        for (int i = 0; i < CALLERS; i++) { pf[i] = (struct pollfd){callers[i].fd, POLLIN, 0}; here += callers[i].fd >= 0; }
+        if (here == 0) break;
+        if (poll(pf, CALLERS, (int)left) > 0) for (int i = 0; i < CALLERS; i++) {
+            if (callers[i].fd < 0 || !pf[i].revents) continue;
+            if (callers[i].told) read_on(&callers[i]); else come_back(&callers[i], 1);
+        }
+    }
+    for (int i = 0; i < CALLERS; i++) if (callers[i].fd >= 0) close(callers[i].fd);
+    signal(SIGPIPE, was);
+    return changed;
+}
+
+static int longer(int seconds) { return seconds == 0 ? 1 : seconds < 16 ? seconds * 2 : 30; }
+
 int lyn_serve(const char *root_dir, const char *host, int port) {
     char dir[PATH_MAX], err[256], why[96];
     int actual = 0, alive[2];
@@ -204,13 +326,18 @@ int lyn_serve(const char *root_dir, const char *host, int port) {
     free(pp);
     bool dev = !lyn_env_is_prod(&env);
     lyn_env_free(&env);
+    g_begun = shared_memory(LYN_BEGUN * sizeof(LynBegun));
+    g_life = shared_memory(sizeof(LynLife));
+    if (!g_life) { perror("mmap"); return 1; }
     bool first = true;
-    int wait_s = 0, crashed = 0;
+    int wait_s = 0, jobs_wait_s = 0, crashed = 0;
+    int64_t jobs_at = 0;
     while (!g_stop) {
         int ready[2], status = 0;
         if (pipe(ready) != 0) { perror("pipe"); return 1; }
         fcntl(ready[1], F_SETFD, FD_CLOEXEC);
         fflush(NULL);
+        *g_life = (LynLife){false, false, false};
         pid_t pid = fork();
         if (pid < 0) { perror("fork"); return 1; }
         if (pid == 0) {
@@ -218,7 +345,7 @@ int lyn_serve(const char *root_dir, const char *host, int port) {
             close(alive[1]);
             close(ready[0]);
             if (!first) lyn_paths_quiet(); /* the first worker has said which names are old */
-            int code = worker(dir, fd, ready[1], alive[0], dev && !first);
+            int code = worker(dir, fd, ready[1], alive[0], dev && !first, jobs_at);
             fflush(NULL);
             _exit(code); /* worker exits cleanly */
         }
@@ -227,7 +354,7 @@ int lyn_serve(const char *root_dir, const char *host, int port) {
         ssize_t n;
         while ((n = read(ready[0], &c, 1)) < 0 && errno == EINTR && !g_stop) {}
         close(ready[0]);
-        time_t since = time(NULL);
+        int64_t since = now_ms();
         if (n == 1 && first) {
             char ver[80];
             lyn_version_str(ver, sizeof(ver));
@@ -258,10 +385,22 @@ int lyn_serve(const char *root_dir, const char *host, int port) {
             continue;
         }
         first = false;
-        if (code == EXIT_RELOAD) { printf("Changed: starting again\n"); fflush(stdout); wait_s = 0; continue; }
-        fprintf(stderr, "[lyn] the worker ended (%s); starting another one\n", why);
-        wait_s = n == 1 && time(NULL) - since > 10 ? 0 : wait_s == 0 ? 1 : wait_s < 16 ? wait_s * 2 : 30;
-        for (int i = 0; i < wait_s * 10 && !g_stop; i++) nap_ms(100);
+        /* (90 also when the app itself says exit(90): only a worker that answers can have seen a change) */
+        if (code == EXIT_RELOAD && n == 1 && !g_life->working) { printf("Changed: starting again\n"); fflush(stdout); wait_s = jobs_wait_s = 0; jobs_at = 0; continue; }
+        if (g_life->worked) jobs_wait_s = 0;
+        if (g_life->working) {
+            wait_s = 0;
+            jobs_wait_s = longer(jobs_wait_s);
+            jobs_at = now_ms() + jobs_wait_s * 1000;
+            fprintf(stderr, "[lyn] the worker ended (%s); starting another one; jobs and scheduled tasks wait %d s\n", why, jobs_wait_s);
+        } else if (g_life->asked || (n == 1 && now_ms() - since > 10000)) {
+            wait_s = 0;
+            fprintf(stderr, "[lyn] the worker ended (%s); starting another one\n", why);
+        } else {
+            wait_s = longer(wait_s);
+            fprintf(stderr, "[lyn] the worker ended (%s) before it could answer anybody; starting another one in %d s\n", why, wait_s);
+            if (answer_meanwhile(fd, wait_s * 1000, dev ? dir : NULL)) { printf("Changed: starting again\n"); fflush(stdout); wait_s = 0; }
+        }
     }
     close(fd);
     return 0;
