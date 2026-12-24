@@ -1,7 +1,9 @@
 # Changes for existing apps
 
-## New commands and starters
+## 0.2.0
 
+- **`lynroc clear` never deletes the app.** With a `cache` in `lyn.json` that is the app's own folder, or has something of the app in
+  it, it deletes nothing and says so. In a folder that others use too, only the files that Lyn made go.
 - **A folder without an app is refused** by `serve`, `check`, `migrate` and the others: one that has no `lyn.json` in it or above it, and no source files in `ui/` or `src/`. For an app that is laid out in another way and has no `lyn.json`, make one with `{}` in it.
 - **A built app runs in production** when neither `APP_ENV` nor `LYN_ENV` is set, and doesn't start without `APP_KEY` then. It ran in development before. `APP_ENV=development` brings that back.
 - **An option that a command doesn't know is an error**, and so is one word too many. They were ignored before.
