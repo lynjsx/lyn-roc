@@ -1,0 +1,26 @@
+# What the planning rules say about a task of this size
+# @Rpc
+# @Public
+check_task_size! : I64 => Str
+check_task_size! = |points| if points >= 8 { "Split this task" } else { "Fits in one sprint" }
+
+# Asks the server with check_task_size! and shows the answer: the if follows the state in the browser
+SizeCheck! : Val => Html
+SizeCheck! = |_props| {
+    points = State.use!("points", 1)
+    answer = State.use!("answer", "")
+
+    if answer != "" {
+        <div class="panel" style="margin-top:16px">
+            <strong>{answer}</strong>
+            {" "}<button type="button" class="btn btn-sm" onClick={|| { $answer = "" }}>Change</button>
+        </div>
+    } else {
+        <div class="panel" style="margin-top:16px">
+            <strong>Task size:</strong> {points} points
+            {" "}<button type="button" class="btn btn-sm" disabled={points <= 1} onClick={|| { $points = points - 1 }}>Less</button>
+            {" "}<button type="button" class="btn btn-sm" onClick={|| { $points = points + 1 }}>More</button>
+            {" "}<button type="button" class="btn btn-sm btn-primary" onClick={|| { $answer = check_task_size!(points) }}>Check the size</button>
+        </div>
+    }
+}

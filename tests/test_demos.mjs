@@ -215,6 +215,16 @@ for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.exa
   same([file.status, file.text.split('\r\n').length, file.text.includes('"Tea <b>"'), (await ask(s, `/exports/${jobs[1].id}`, { cookie: other })).status, (await ask(s, `/exports/${jobs[0].id}`, { cookie: lead })).status], [200, 10, true, 404, 404], 'kanban: the export is for who asked');
   const n = await open(s, '/insights', { jar: s.jar(lead) });
   same([n.all('.job-box').length, n.text('.mail-preview').includes('SFL-106 Two people move one card, due '), n.all('.activity-row').length > 5, n.all('.job-box a').length, n.errors], [3, true, true, 1, []], 'kanban: insights');
+  // The component that every language's Kanban has: a server function, and an if that follows its answer
+  const press = t => n.click(n.all('button').find(b => b.textContent.trim() === t));
+  await press('More');
+  await press('Check the size');
+  await n.until(() => n.text('main').includes('Fits in one sprint') && !n.text('main').includes('Task size:'), 'the answer in place of the form');
+  await press('Change');
+  for (let i = 0; i < 6; i++) await press('More');
+  await press('Check the size');
+  await n.until(() => n.text('main').includes('Split this task'), 'another answer for 8 points');
+  same(n.errors, [], 'kanban: the size of a task');
   n.close();
   await g.click(g.all('.sprint')[0].querySelector('.row-between button'));
   await g.idle(50);

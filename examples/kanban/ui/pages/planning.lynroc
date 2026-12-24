@@ -111,5 +111,6 @@ Insights! = |_props| {
                 {if see.get("digest").is_null() { "" } else { <pre class="mail-preview">{see.get("digest").get("body")}</pre> }}
             </section>
         </div>
+        <SizeCheck />
     </div>
 }
