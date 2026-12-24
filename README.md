@@ -2,6 +2,8 @@
 
 Web pages with state, written in [Roc](https://www.roc-lang.org): markup in a Roc function, handlers beside it, and functions of the server that the page calls like any other.
 
+**[Lyn Roc on lynjsx.com](https://lynjsx.com/roc)** · [Guides](https://lynjsx.com/roc/docs) · [Live demos](https://lynjsx.com/roc/demo)
+
 Version 0.1.1. It is the Roc port of [Lyn](https://lynjsx.com). What isn't there yet is in [docs/limits.md](docs/limits.md).
 
 ```roc
