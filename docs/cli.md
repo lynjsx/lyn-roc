@@ -15,7 +15,7 @@
 | `lynroc queue:stats [dir]` | counts them |
 | `lynroc schedule:list [dir]` | the functions with `# @Schedule` |
 | `lynroc ui:list`, `lynroc ui:add <Name> [dir]` | [ready-made components](ui-components.md) |
-| `lynroc clear [dir]` | deletes `.lyn-cache`, where the compiled app is |
+| `lynroc clear [dir]` | delete what was compiled: `.lyn-cache`, or what Lyn made in [another cache folder](project-structure.md#lynjson); never a file of the app |
 | `lynroc lsp` | the language server for [editors](editors.md) |
 | `lynroc version`, `lynroc help` | |
 

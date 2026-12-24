@@ -444,9 +444,10 @@ static void clean_cache(const char *cache) {
     time_t now = time(NULL);
     struct dirent *de;
     while ((de = readdir(dp))) {
-        if (strncmp(de->d_name, "app_", 4) != 0 && strncmp(de->d_name, "new_", 4) != 0) continue;
         char p[PATH_MAX + 300];
         struct stat st;
+        snprintf(p, sizeof(p), "bin/%s", de->d_name);
+        if (!lyn_cache_made(cache, p)) continue; /* the folder may be the app's own, too */
         snprintf(p, sizeof(p), "%s/%s", dir, de->d_name);
         if (lstat(p, &st) == 0 && S_ISREG(st.st_mode) && now - st.st_mtime > 7 * 86400) unlink(p);
     }
@@ -728,7 +729,8 @@ static bool compile_app(LynApp *app, const char *opt, bool load, char *lib_out, 
             const char *dot = strrchr(de->d_name, '.');
             bool keep = !dot || strcmp(dot, ".roc") != 0 || strcmp(de->d_name, "main.roc") == 0;
             for (size_t i = 0; i < n && !keep; i++) keep = strlen(res[i]->module) == (size_t)(dot - de->d_name) && strncmp(res[i]->module, de->d_name, (size_t)(dot - de->d_name)) == 0;
-            if (!keep && snprintf(path, sizeof(path), "%s/%s", gen_dir, de->d_name) < (int)sizeof(path)) unlink(path);
+            if (keep || snprintf(path, sizeof(path), "gen/%s", de->d_name) >= (int)sizeof(path) || !lyn_cache_made(app->paths->cache, path)) continue; /* not one that was made */
+            if (snprintf(path, sizeof(path), "%s/%s", gen_dir, de->d_name) < (int)sizeof(path)) unlink(path);
         }
         if (dp) closedir(dp);
         for (size_t i = 0; i < n; i++) { snprintf(path, sizeof(path), "%s/%s.roc", gen_dir, res[i]->module); made += write_if_new(path, res[i]->roc_src, strlen(res[i]->roc_src)); }
@@ -1068,43 +1070,6 @@ void lyn_app_free(LynApp *app) {
     free(app->error_text);
     free(app->root_dir);
     free(app);
-}
-
-static bool delete_tree(const char *path, int depth) {
-    struct stat st;
-    if (lstat(path, &st) != 0) return errno == ENOENT;
-    if (!S_ISDIR(st.st_mode)) return unlink(path) == 0;
-    DIR *dp = depth < 20 ? opendir(path) : NULL;
-    if (!dp) return false;
-    bool ok = true;
-    struct dirent *de;
-    while ((de = readdir(dp))) {
-        char p[PATH_MAX];
-        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-        ok = snprintf(p, sizeof(p), "%s/%s", path, de->d_name) < (int)sizeof(p) && delete_tree(p, depth + 1) && ok;
-    }
-    closedir(dp);
-    return rmdir(path) == 0 && ok;
-}
-
-bool lyn_delete_tree(const char *path) { return delete_tree(path, 0); }
-
-bool lyn_app_clear(const char *root_dir) {
-    char root[PATH_MAX], p[PATH_MAX + 300];
-    if (!realpath(root_dir, root)) return false;
-    LynPaths *pp = paths_of(root, NULL, false);
-    bool ok = true;
-    const char *base = strrchr(pp->cache, '/');
-    if (base && strcmp(base, "/.lyn-cache") == 0 && under(root, pp->cache)) ok = delete_tree(pp->cache, 0);
-    else { /* a folder that lyn.json names may have other things in it: only what Lyn made goes */
-        static const char *const OURS[] = {"bin", "gen", "platform", "data", "studio-demos", NULL};
-        for (int i = 0; OURS[i]; i++) {
-            snprintf(p, sizeof(p), "%s/%s", pp->cache, OURS[i]);
-            ok = delete_tree(p, 0) && ok;
-        }
-    }
-    free(pp);
-    return ok;
 }
 
 static int most_errors_first(const void *a, const void *b) {

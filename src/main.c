@@ -30,7 +30,7 @@ static void print_help(void) {
         "  lynroc schedule:list [dir]                the functions with @Schedule\n"
         "  lynroc ui:list                            the components of the UI kit\n"
         "  lynroc ui:add <Name> [dir]                copies one into ui/components\n"
-        "  lynroc clear [dir]                        deletes .lyn-cache\n"
+        "  lynroc clear [dir]                        deletes .lyn-cache, or what Lyn made in another cache folder\n"
         "  lynroc lsp                                the language server, for editors\n"
         "  lynroc version\n", LYN_ROC_VERSION);
 }
@@ -283,7 +283,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(cmd, "clear") == 0) {
-        if (!lyn_app_clear(folder(argc, argv))) { fprintf(stderr, "The cache folder of %s can't be deleted\n", folder(argc, argv)); return 1; }
+        char why[3 * PATH_MAX];
+        if (!lyn_app_clear(folder(argc, argv), why, sizeof(why))) { fprintf(stderr, "%s\n", why); return 1; }
         return 0;
     }
     fprintf(stderr, "Unknown command %s. See: lynroc help\n", cmd);
