@@ -21,6 +21,26 @@ async function withAccounts(name, host) {
   return s;
 }
 
+// A public demo: DEMO_LOGIN=on shows the password of the accounts, and only then
+for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.example'], ['coop', 'coop.example']]) {
+  const dir = example(name), env = { DEMO_PASSWORD: 'the shown word', LYN_JOBS: 'off', APP_ENV: 'production', APP_KEY: 'zq8f3nVx0LwT7pRk2HsYb5JcEu9GmDa1' };
+  await run(['migrate', dir], { env });
+  let s = await serve(dir, { env });
+  check(!(await ask(s, '/login')).text.includes('the shown word'), `${name}: the sign-in page keeps the password for itself`);
+  await s.stop();
+  s = await serve(dir, { env: { ...env, DEMO_LOGIN: 'on' } });
+  const p = await open(s, '/login');
+  same(p.find('[type=password]').value, 'the shown word', `${name}: a public demo fills it in`);
+  const other = p.all('button').filter(b => /^[A-Z][a-z]+$/.test(b.textContent) && b.textContent !== 'Join')[1];
+  await p.click(other);
+  same([p.find('[type=email]').value, p.find('[type=password]').value], [`${other.textContent.toLowerCase()}@${host}`, 'the shown word'], `${name}: another account at a press`);
+  same(p.errors, [], `${name}: no errors on the sign-in page`);
+  const r = await rpc(s, 'Accounts.sign_in', [p.find('[type=email]').value, p.find('[type=password]').value]);
+  same(r.status, 200, `${name}: and that one gets in`);
+  p.close();
+  await s.stop();
+}
+
 { // ---- showcase ----
   const s = await serve(example('showcase'));
   const p = await open(s, '/');
@@ -195,6 +215,16 @@ async function withAccounts(name, host) {
   same([file.status, file.text.split('\r\n').length, file.text.includes('"Tea <b>"'), (await ask(s, `/exports/${jobs[1].id}`, { cookie: other })).status, (await ask(s, `/exports/${jobs[0].id}`, { cookie: lead })).status], [200, 10, true, 404, 404], 'kanban: the export is for who asked');
   const n = await open(s, '/insights', { jar: s.jar(lead) });
   same([n.all('.job-box').length, n.text('.mail-preview').includes('SFL-106 Two people move one card, due '), n.all('.activity-row').length > 5, n.all('.job-box a').length, n.errors], [3, true, true, 1, []], 'kanban: insights');
+  // The component that every language's Kanban has: a server function, and an if that follows its answer
+  const press = t => n.click(n.all('button').find(b => b.textContent.trim() === t));
+  await press('More');
+  await press('Check the size');
+  await n.until(() => n.text('main').includes('Fits in one sprint') && !n.text('main').includes('Task size:'), 'the answer in place of the form');
+  await press('Change');
+  for (let i = 0; i < 6; i++) await press('More');
+  await press('Check the size');
+  await n.until(() => n.text('main').includes('Split this task'), 'another answer for 8 points');
+  same(n.errors, [], 'kanban: the size of a task');
   n.close();
   await g.click(g.all('.sprint')[0].querySelector('.row-between button'));
   await g.idle(50);

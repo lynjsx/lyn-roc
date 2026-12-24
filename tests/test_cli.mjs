@@ -14,7 +14,7 @@ for (const [args, says] of [[['nonsense'], /nonsense/], [['serve', '--prot=1'], 
   const r = await run(args);
   check(r.code !== 0 && says.test(r.out), `lynroc ${args.join(' ')}`.replace(TMP, '...'), r.out.slice(0, 300));
 }
-check(/^lynroc 0\.1\.0/.test((await run(['version'])).out), 'lynroc version');
+check(/^lynroc 0\.1\.1/.test((await run(['version'])).out), 'lynroc version');
 
 // ---- lynroc new, and the kit ----
 {
@@ -165,6 +165,32 @@ let wide;
   r = await run(['list', site]);
   check(/ask_for/.test(r.out) && /Index/.test(r.out), 'lynroc list', r.out);
   check(JSON.parse((await run(['list', site, '--json'])).out).routes.length === 1, 'lynroc list --json');
+}
+{
+  // A function that runs at the start may read a table that a migration makes; and list says who may use what
+  const fn = (name, lines, head = '# @Rpc') => `${head}\n${lines}\n${name}! : {} => Str\n${name}! = |{}| "x"\n`;
+  const dir = app('who', {
+    'app/Start.lynroc': '# @Init\nstart! : {} => {}\nstart! = |{}| {\n    _ = Db.scalar!("SELECT COUNT(*) FROM a", [])\n    Auth.grant!("staff", ["items.*"])\n}\n',
+    'app/Who.lynroc': [fn('open', '# @Public'), fn('inside', '# @Auth'), fn('staff', '# @Auth("admin", "staff")'), fn('add', '# @Permission("items.add")'), fn('both', '# @Auth("staff")\n# @Permission("items.add")'),
+      fn('feed', '# @Auth', '# @Route("GET", "/feed")'), fn('all', '', '# @Route("GET", "/all")').replace('\n\n', '\n')].join('\n'),
+    'ui/pages/index.lynroc': '# @Page("/")\nIndex! : Val => Html\nIndex! = |_props| <p>Hello</p>\n',
+    'ui/pages/secret.lynroc': '# @Page("/secret")\n# @Permission("items.see")\nSecret! : Val => Html\nSecret! = |_props| <p>Hello</p>\n',
+    'database/migrations/001_a.sql': 'CREATE TABLE a (n INTEGER);\n-- down\nDROP TABLE a;\n',
+  }, { database: 'database/app.sqlite' });
+  let r = await run(['list', dir]);
+  for (const [what, may] of [['/', 'everybody'], ['/secret', 'permission items.see'], ['Who.open', 'everybody'], ['Who.inside', 'signed in'], ['Who.staff', 'role admin or staff'], ['Who.add', 'permission items.add'],
+    ['Who.both', 'role staff, permission items.add'], ['GET +/feed', 'signed in'], ['GET +/all', 'everybody']]) {
+    check(new RegExp(`^ +${what} .*  ${may}$`, 'm').test(r.out), `lynroc list: ${what} is for ${may}`, r.out);
+  }
+  const j = JSON.parse((await run(['list', dir, '--json'])).out);
+  same([j.routes.find(x => x.path === '/secret').access, j.endpoints.find(x => x.path === '/feed').access, j.rpcAccess['Who.staff']], ['permission items.see', 'signed in', 'role admin or staff'], 'and with --json');
+  r = await run(['migrate', dir]);
+  check(r.code === 0 && /001_a/.test(r.out), 'migrate makes the table that a function with @Init reads', r.out);
+  const s = await serve(dir);
+  same((await ask(s, '/')).status, 200, 'and then the app starts');
+  await s.stop();
+  r = await run(['migrate', dir, '--back']);
+  check(r.code === 0 && /001_a/.test(r.out), 'which can be undone too', r.out);
 }
 {
   const r = await run(['build', site]);

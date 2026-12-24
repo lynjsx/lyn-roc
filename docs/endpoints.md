@@ -41,6 +41,7 @@ DROP TABLE items;
 - One of these lines must stand above it, or it isn't compiled: `# @Public` for everybody, `# @Auth` for those who are signed in, `# @Auth("staff")` for a role, `# @Permission("items.add")` for a permission.
 - `# @RateLimit(20, 60)`: 20 calls in 60 seconds from one address, then 429.
 - What the browser sends must have the types of the function: a text for an `I64`, a fraction, a missing or an extra argument is a 422 before your code runs. With `Val` you check it yourself.
+- `Lyn.invalid!([("email", "This isn't an address"), ("name", "Say who you are")])` ends the function with 422 and says what is wrong with each field. [Lyn Admin](admin.md) shows each text beside its field.
 - `Lyn.throw!(422, "text")` ends the function. The text of a status below 500 is for the visitor; that of 500 and above goes to the log only, as does a `crash`.
 - A page may only call its own functions and those of its app that have `# @Rpc`. All of them can be called by anybody who knows how to write a request, so checks belong into the function, not into the page.
 

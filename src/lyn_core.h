@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define LYN_ROC_VERSION "lynroc 0.1.0"
+#define LYN_ROC_VERSION "lynroc 0.1.1"
 /* The compiler of Roc this was tried with. Roc has no released version yet: others may not understand the platform. */
 
 /* Recursive runtime lock guarding request execution / hot-reload shutdown */

@@ -10,7 +10,7 @@ INSERT INTO accounts (name, cents) VALUES ('Ada', 5000), ('Grace', 100);
 DROP TABLE accounts;
 ```
 
-`lynroc migrate` runs the files in `database/migrations/` that haven't run yet, in the order of their names. `lynroc migrate --back` undoes those of the last time with the part under `-- down`. `serve` doesn't migrate by itself.
+`lynroc migrate` runs the files in `database/migrations/` that haven't run yet, in the order of their names. `lynroc migrate --back` undoes those of the last time with the part under `-- down`. `serve` doesn't migrate by itself. `migrate` doesn't run the functions with `# @Init`, so those may read tables that a migration makes.
 
 ```roc
 # ui/pages/index.lynroc

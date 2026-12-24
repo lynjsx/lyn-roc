@@ -22,6 +22,8 @@ bool    lyn_source_target(const char *dir, const char *name, const char *ext, ch
 void    lyn_paths_quiet(void);
 
 LynApp *lyn_app_load(const char *root_dir, LynVal **errors_out);
+/* The same without its # @Init functions: to migrate, since they may read tables that aren't there yet, and to look */
+LynApp *lyn_app_open(const char *root_dir, LynVal **errors_out);
 /* Asked when an app is compiled, before anything of it is in this process; false: it isn't loaded */
 extern bool (*lyn_app_before_load)(const char *root_dir, char *why, size_t cap);
 LynApp *lyn_app_broken(const char *root_dir, const LynVal *errors);

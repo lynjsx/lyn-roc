@@ -868,15 +868,15 @@ static LynApp *new_app(const char *root_dir, bool check, LynVal *errors) {
     return app;
 }
 
-LynApp *lyn_app_load(const char *root_dir, LynVal **errors_out) {
+static LynApp *load_app(const char *root_dir, bool start, LynVal **errors_out) {
     LynVal *errors = lyn_arr();
     LynApp *app = new_app(root_dir, false, errors);
     char json[PATH_MAX + 32];
     bool ok = lyn_arr_len(errors) == 0;
     if (ok) ok = built_file(app->root_dir, json, sizeof(json)) ? load_built(app, json, errors) : compile_app(app, "dev", true, NULL, 0, NULL, errors);
     /* # @Init functions, one after the other; what one of them grants is what a role has */
-    if (ok && app->perms) lyn_perms_begin_code(app->perms);
-    for (size_t i = 0; ok && i < lyn_arr_len(app->inits); i++) {
+    if (start && ok && app->perms) lyn_perms_begin_code(app->perms);
+    for (size_t i = 0; start && ok && i < lyn_arr_len(app->inits); i++) {
         const char *name = lyn_as_str(lyn_arr_get(app->inits, i), "");
         LynReqCtx rc;
         LynVal *none = lyn_obj();
@@ -891,7 +891,7 @@ LynApp *lyn_app_load(const char *root_dir, LynVal **errors_out) {
         lyn_req_free(&rc);
         lyn_free(none);
     }
-    if (ok && app->perms) lyn_perms_end_code(app->perms);
+    if (start && ok && app->perms) lyn_perms_end_code(app->perms);
     if (!ok) {
         if (errors_out) *errors_out = errors; else lyn_free(errors);
         lyn_app_free(app);
@@ -901,6 +901,9 @@ LynApp *lyn_app_load(const char *root_dir, LynVal **errors_out) {
     if (errors_out) *errors_out = errors; else lyn_free(errors);
     return app;
 }
+
+LynApp *lyn_app_load(const char *root_dir, LynVal **errors_out) { return load_app(root_dir, true, errors_out); }
+LynApp *lyn_app_open(const char *root_dir, LynVal **errors_out) { return load_app(root_dir, false, errors_out); }
 
 bool lyn_app_check(const char *root_dir, LynVal **errors_out) {
     LynVal *errors = lyn_arr();

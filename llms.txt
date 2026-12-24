@@ -1,6 +1,6 @@
 # Lyn Roc (.lynroc)
 
-> The Roc port of Lyn: components with markup and state in Roc 0.1.0, made on the server, live in the browser. Version 0.1.0, incubating: early, not security-reviewed, may change.
+> The Roc port of Lyn: components with markup and state in Roc 0.1.0, made on the server, live in the browser. Version 0.1.1, incubating: early, not security-reviewed, may change.
 
 ## Files and commands
 - `ui/**/*.lynroc`, pages in `ui/pages`, settings in `lyn.json`, SQL in `database/migrations/*.sql` (undo under `-- down`), files for everybody in `public/`
