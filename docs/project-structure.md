@@ -58,7 +58,7 @@ Every key may be left out; the default is used then. A key with a value of the w
 | `components` | Where `lynroc ui:add`, Studio's UI kit and its generator put components | `ui/components` |
 | `extension` | What new source files end in: `"lynroc"` or `"lroc"`. Files of both are always read | `"lynroc"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | What was compiled, the cache's files, `mail.log` | `.lyn-cache` |
+| `cache` | What was compiled, the cache's files, `mail.log`: a folder of its own. `lynroc clear` deletes only what Lyn made in it, and nothing at all when it is a folder of the app | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"mpa"`; new apps say `"spa"` |
 | `database` | The SQLite database, or `":memory:"` | in memory |
 | `migrations` | The migrations folder: `lynroc migrate`, Studio's Migrations tab | `database/migrations` |
