@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 /* =========================================================================
  * LynEnv & H-05 APP_KEY Enforcement
@@ -68,13 +69,14 @@ static bool parse_dotenv(LynVal *vars, const char *path) {
     return true;
 }
 
-/* LYN_ENV, or else APP_ENV; neither, or both empty: development. A name that isn't one of these is a slip in
+/* LYN_ENV, or else APP_ENV; neither, or both empty: development, or production for an app that `build` made. A name that isn't one of these is a slip in
  * "production" more often than anything else, so it counts as production. */
-static bool says_production(const LynEnv *e) {
+static bool says_production(const LynEnv *e, bool built) {
     static const char *const DEVELOPMENT[] = {"development", "dev", "local", "test", "testing"}, *const PRODUCTION[] = {"production", "prod"};
     static bool said; /* once, not again in each worker */
     const char *from = "LYN_ENV", *set = lyn_env_get(e, from, "");
     if (!*set) set = lyn_env_get(e, from = "APP_ENV", "");
+    if (!*set && built) return true;
     char *name = lyn_trim_alloc(set);
     bool dev = !*set, prod = false;
     for (size_t i = 0; i < sizeof DEVELOPMENT / sizeof *DEVELOPMENT; i++) dev = dev || lyn_strcasecmp(name, DEVELOPMENT[i]) == 0;
@@ -92,12 +94,15 @@ void lyn_env_init(LynEnv *e, const char *project_dir) { lyn_env_init_in(e, proje
 void lyn_env_init_in(LynEnv *e, const char *project_dir, const char *cache_dir) {
     memset(e, 0, sizeof(*e));
     e->vars = lyn_obj();
+    bool built = false;
     if (project_dir && *project_dir) {
         char p[4200];
+        snprintf(p, sizeof(p), "%s/app.json", project_dir);
+        built = access(p, R_OK) == 0;
         snprintf(p, sizeof(p), "%s/.env", project_dir);
         e->unreadable = !parse_dotenv(e->vars, p);
     }
-    e->is_prod = e->unreadable || says_production(e);
+    e->is_prod = e->unreadable || says_production(e, built);
     const char *key = lyn_env_get(e, "APP_KEY", "");
     if (key && *key) {
         e->app_key = lyn_strdup(key);
@@ -151,7 +156,7 @@ bool lyn_env_validate_app_key(const LynEnv *e, char *err_buf, size_t err_cap) {
         const char *k = lyn_env_get(e, "APP_KEY", "");
         if (!k || strlen(k) < 32) {
             if (err_buf && err_cap) {
-                snprintf(err_buf, err_cap, "APP_KEY must be set to at least 32 bytes in production (H-05)");
+                snprintf(err_buf, err_cap, "In production APP_KEY has to be set, in .env or the environment, to 32 characters or more. This makes one: openssl rand -hex 32");
             }
             return false;
         }

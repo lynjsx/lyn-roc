@@ -52,7 +52,7 @@ LynVal *lyn_port_framework(const char *ext) {
                                     "is", "match", "module", "or", "package", "packages", "platform", "provides", "requires", "return", "var", "where",
                                     "while", "with", "True", "False", "Bool", "Str", "List", "Dict", "Set", "Try", "Ok", "Err", "I64", "U64", "F64",
                                     "Dec", "Val", "Html", "Lyn", "Db", "Auth", "State", "lynroc", NULL};
-    const char *ver = LYN_ROC_VERSION; /* "lynroc 0.1.1" */
+    const char *ver = LYN_ROC_VERSION; /* "lynroc 0.2.0" */
     if (strncmp(ver, LYN_TOOL " ", sizeof(LYN_TOOL)) == 0) ver += sizeof(LYN_TOOL);
     LynVal *f = lyn_obj();
     lyn_obj_set_str(f, "name", "Lyn Roc");

@@ -1,0 +1,10 @@
+# The page for an address that isn't there
+# @NotFound
+NotFound! : Val => Html
+NotFound! = |_props| {
+    Lyn.page_title!("Not found")
+    <section>
+        <h1>There is no such page</h1>
+        <p><a href="/">To the first page</a></p>
+    </section>
+}

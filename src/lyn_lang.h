@@ -14,5 +14,6 @@
     "platform/Auth.roc", "platform/Cache.roc", "platform/Db.roc", "platform/Env.roc", "platform/Host.roc", "platform/Html.roc", "platform/Http.roc", \
     "platform/Live.roc", "platform/Lx.roc", "platform/Lyn.roc", "platform/LynCrypto.roc", "platform/Mail.roc", "platform/Queue.roc", "platform/State.roc", \
     "platform/Storage.roc", "platform/Val.roc", "platform/main.roc"
+#define LYN_FILES_UPPER    false              /* do the files of pages begin with a capital? */
 
 #endif

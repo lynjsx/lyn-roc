@@ -5,8 +5,8 @@
 There is no library for tests of an app. What works well is to start the server and ask it, with any tool:
 
 ```bash
-lynroc check my-app
-lynroc serve my-app --port 8099 &
+lynroc check
+lynroc serve --port 8099 &
 server=$!
 sleep 10
 curl -fsS http://127.0.0.1:8099/ | grep "It works"

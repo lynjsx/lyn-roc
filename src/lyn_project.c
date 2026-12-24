@@ -824,7 +824,7 @@ static LynApp *new_app(const char *root_dir, bool check, LynVal *errors) {
     app->paths = paths_of(app->root_dir, app->config, true);
     if (app->paths->port < 0) app->paths->port = 8080; /* lynroc serve says so */
     lyn_env_init_in(&app->env, app->root_dir, app->paths->cache);
-    if (!check && !lyn_env_validate_app_key(&app->env, why, sizeof(why))) add_error(errors, app->env.unreadable ? "ENV" : "H-05", NULL, 0, why);
+    if (!check && !lyn_env_validate_app_key(&app->env, why, sizeof(why))) add_error(errors, app->env.unreadable ? "ENV" : "APP_KEY", NULL, 0, why);
 
     /* "database" in lyn.json, else one in memory: sessions and the queue need one */
     if (!check && !app->paths->database[0]) app->db = lyn_db_open(":memory:");
@@ -1163,11 +1163,69 @@ static bool write_starter(const char *path, const LynRuntimeFile *f, const char 
     return ok;
 }
 
-bool lyn_app_scaffold_new(const char *target_dir, const char *ext, char *err, size_t cap) {
-    char p[PATH_MAX], name[256];
+static const struct { const char *name, *parts[5]; } PRESETS[] = { /* folders of runtime/new/ */
+    {"default", {"common", "pages", "account", "default", NULL}}, {"minimal", {"common", "pages", "minimal", NULL}},
+    {"api", {"common", "api", NULL}}, {"saas", {"common", "pages", "account", "saas", NULL}}, {NULL, {NULL}}};
+
+/* The file of runtime/new/ that a new project of this preset has, as the project calls it, or NULL */
+static const char *starter_file(const LynRuntimeFile *f, const char *const *parts) {
+    for (int i = 0; parts[i] && strncmp(f->name, "new/", 4) == 0; i++) {
+        size_t n = strlen(parts[i]);
+        if (strncmp(f->name + 4, parts[i], n) != 0 || f->name[4 + n] != '/') continue;
+        const char *file = f->name + 5 + n;
+        return strcmp(file, "gitignore") == 0 ? ".gitignore" : file;
+    }
+    return NULL;
+}
+
+/* The first file in the folder that a new repository doesn't have; false when there is none */
+static bool holds_files(const char *dir, char *out, size_t cap) {
+    DIR *d = opendir(dir);
+    bool found = false;
+    for (struct dirent *e; d && !found && (e = readdir(d)) != NULL;) {
+        static const char *const FINE[] = {".", "..", ".git", ".gitignore", "README.md", "LICENSE", ".DS_Store", NULL};
+        found = true;
+        for (int i = 0; FINE[i]; i++) found = found && strcmp(e->d_name, FINE[i]) != 0;
+        if (found) snprintf(out, cap, "%s", e->d_name);
+    }
+    if (d) closedir(d);
+    return found;
+}
+
+/* A repository's own .gitignore stays, with what Lyn needs below it when it doesn't have that yet */
+static bool add_ignored(const char *path, const LynRuntimeFile *f) {
+    char *old = lyn_read_file_alloc(path, NULL);
+    bool env = false, cache = false;
+    for (const char *p = old ? old : ""; *p; p += strcspn(p, "\n"), p += *p == '\n') {
+        size_t n = strcspn(p, "\r\n");
+        env = env || (n == 4 && strncmp(p, ".env", 4) == 0);
+        cache = cache || strncmp(p, ".lyn-cache", 10) == 0;
+    }
+    bool ok = old != NULL;
+    if (ok && !(env && cache)) {
+        LynBuf b;
+        lynbuf_init(&b);
+        lynbuf_appendf(&b, "%s%s%.*s", old, *old && old[strlen(old) - 1] != '\n' ? "\n" : "", (int)f->len, (const char *)f->data);
+        ok = lyn_write_file_atomic(path, b.data, b.len, 0644);
+        lynbuf_free(&b);
+    }
+    free(old);
+    return ok;
+}
+
+bool lyn_app_scaffold_new(const char *target_dir, const char *preset, const char *ext, char *err, size_t cap) {
+    char p[PATH_MAX], name[256], held[300];
     if (!target_dir || !*target_dir) { snprintf(err, cap, "Where to? " LYN_TOOL " new <dir>"); return false; }
     if (!ext) ext = LYN_EXT_NAME;
     if (strcmp(ext, LYN_EXT_NAME) != 0 && strcmp(ext, LYN_EXT_SHORT_NAME) != 0) { snprintf(err, cap, "Unknown extension '%.100s': Lyn's source files end in " LYN_EXT " or " LYN_EXT_SHORT, ext); return false; }
+    int which = 0;
+    while (preset && PRESETS[which].name && strcmp(PRESETS[which].name, preset) != 0) which++;
+    if (!PRESETS[which].name) { snprintf(err, cap, "There is no preset '%.100s': default, minimal, api and saas", preset); return false; }
+    const char *const *parts = PRESETS[which].parts;
+    if (strlen(target_dir) > PATH_MAX - 200) { snprintf(err, cap, "The path is too long"); return false; } /* before anything is written */
+    if (holds_files(target_dir, held, sizeof(held))) { snprintf(err, cap, "%.600s has files in it already (%.200s): choose another folder, or an empty one", target_dir, held); return false; }
+    bool accounts = false;
+    for (int i = 0; parts[i]; i++) accounts = accounts || strcmp(parts[i], "account") == 0;
     app_name_of(target_dir, name, sizeof(name));
     LynVal *nm = lyn_str(name);
     char *json_name = lyn_json_stringify(nm), *key = lyn_random_hex(32);
@@ -1187,24 +1245,23 @@ bool lyn_app_scaffold_new(const char *target_dir, const char *ext, char *err, si
         "    \"navigation\": \"spa\",\n"
         "    \"database\": \"database/app.sqlite\",\n"
         "    \"migrations\": \"database/migrations\",\n"
+        "%s"
         "    \"port\": 8080\n"
-        "}\n", json_name, ext);
+        "}\n", json_name, ext, accounts ? "    \"auth\": { \"table\": \"users\" },\n" : "");
     lynbuf_appendf(&env, "APP_ENV=development\nAPP_KEY=%s\nAPP_NAME=\"%s\"\n", key, name);
     free(json_name);
     free(key);
     bool ok = true;
-    for (int writing = 0; writing < 2 && ok; writing++) { /* first look, so nothing half-made stays behind */
-        for (int i = -2; ok; i++) {
-            const LynRuntimeFile *f = i < 0 ? NULL : &lyn_runtime_files[i];
-            if (f && !f->name) break;
-            if (f && strncmp(f->name, "new/", 4) != 0) continue;
-            const char *file = i == -2 ? "lyn.json" : i == -1 ? ".env" : strcmp(f->name, "new/gitignore") == 0 ? ".gitignore" : f->name + 4;
-            const size_t end = lyn_source_end(file);
-            if (snprintf(p, sizeof(p), "%s/%.*s%s%s", target_dir, (int)(strlen(file) - end), file, end ? "." : "", end ? ext : "") >= (int)sizeof(p)) { snprintf(err, cap, "The path is too long"); ok = false; }
-            else if (!writing && access(p, F_OK) == 0) { snprintf(err, cap, "%s is already there", p); ok = false; }
-            else if (writing) ok = i == -2 ? write_file(p, cfg.data, cfg.len, 0644, err, cap) : i == -1 ? write_file(p, env.data, env.len, 0600, err, cap)
-                                 : write_starter(p, f, ext, err, cap);
-        }
+    for (int i = -2; ok; i++) {
+        const LynRuntimeFile *f = i < 0 ? NULL : &lyn_runtime_files[i];
+        if (f && !f->name) break;
+        const char *file = i == -2 ? "lyn.json" : i == -1 ? ".env" : starter_file(f, parts);
+        if (!file) continue;
+        const size_t end = lyn_source_end(file);
+        snprintf(p, sizeof(p), "%s/%.*s%s%s", target_dir, (int)(strlen(file) - end), file, end ? "." : "", end ? ext : "");
+        if (i >= 0 && strcmp(file, ".gitignore") == 0 && access(p, F_OK) == 0) { ok = add_ignored(p, f); if (!ok) snprintf(err, cap, "%s can't be written", p); continue; }
+        ok = i == -2 ? write_file(p, cfg.data, cfg.len, 0644, err, cap) : i == -1 ? write_file(p, env.data, env.len, 0600, err, cap)
+           : write_starter(p, f, ext, err, cap);
     }
     lynbuf_free(&cfg);
     lynbuf_free(&env);

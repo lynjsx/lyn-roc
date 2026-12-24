@@ -429,7 +429,8 @@ try {
   const make = async body => (await ask(keep, API + 'ui/crud', { method: 'POST', headers: X, body: JSON.stringify(body) }));
   const appears = async text => { for (let i = 0; i < 400; i++) { const r = await ask(keep, '/users').catch(() => null); if (r?.status === 200 && r.text.includes(text)) return r; await sleep(100); } return {}; };
   const file = path.join(accounts, 'ui/pages/users.lynroc'), code = () => fs.readFileSync(file, 'utf8'), comment = () => code().split('\n').filter(l => l.startsWith('# Not on this page'));
-  same((await make({ model: 'User' })).status, 200, 'a page for the accounts');
+  same([(await make({ model: 'User' })).status, code().split('\n').filter(l => /^# @(Auth|Public)/.test(l))], [200, Array(3).fill('# @Auth("admin")')], 'a page for the accounts is for administrators');
+  same((await make({ model: 'User', public: true, force: true })).status, 200, 'unless somebody says that everybody may see them');
   const shown = await appears('ada@example.com'), HIDDEN = [HASH, 'remember-ada', 'password_hash', 'remember_token', 'is_admin'];
   same(HIDDEN.filter(h => shown.text?.includes(h)), [], 'its page has none of the secrets', shown.text);
   same([/password/, /remember_token/, /is_admin/, /\brole\b(?!=")/].filter(h => code().split('\n').some(l => !l.startsWith('#') && h.test(l))).map(String), [], 'nor asks for them, or for who may do what');
@@ -438,7 +439,7 @@ try {
   same([gone.status, gone.text.includes('ada@example.com') && !gone.text.includes('cy@'), HIDDEN.filter(h => gone.text.includes(h)), added.status], [200, true, [], 422], 'what its functions give back neither');
   const refused = await rpc(keep, 'Users.users_delete', ['1', 1]);
   same([refused.status, refused.json.error, (await ask(keep, '/users')).text.includes('ada@example.com')], [409, "The row wasn't deleted", true], 'a row that others need stays, and the page says so');
-  const forced = await make({ model: 'users', fields: 'name:string, role:string, password_hash:string', force: true });
+  const forced = await make({ model: 'users', fields: 'name:string, role:string, password_hash:string', public: true, force: true });
   same(forced.status, 200, 'who names the columns gets them', forced.text);
   const named = await appears('<th>Role</th>');
   same([named.text?.includes('ada@example.com'), named.text?.includes(HASH), comment()], [false, true, []], 'just these');
