@@ -22,6 +22,13 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef LYN_SAN
+/* make SAN=1: a crash is reported as without the sanitizer, since the tests look at that, and nothing is said of memory that a
+ * program which ends anyway leaves behind (finding that needs ptrace, which a demo's sandbox refuses). */
+const char *__asan_default_options(void);
+const char *__asan_default_options(void) { return "detect_leaks=0:handle_segv=0:handle_sigbus=0:handle_abort=0"; }
+#endif
+
 #define MAX_HEAD          (32 * 1024)           /* request line and headers together */
 #define MAX_TARGET        (8 * 1024)
 #define MAX_HEADERS       100

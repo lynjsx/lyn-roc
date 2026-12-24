@@ -9,7 +9,7 @@ CFLAGS    += $(shell echo 'int x;' | $(CC) -Werror -Wno-format-truncation -xc -c
 O         := $(if $(SAN),build/asan,$(if $(COV),build/cov,build))
 BIN       := $(if $(SAN)$(COV),$(O),bin)
 ifdef SAN
-SAN_FLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
+SAN_FLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined -DLYN_SAN
 CFLAGS    := $(filter-out -O2,$(CFLAGS)) $(SAN_FLAGS)
 endif
 ifdef COV
