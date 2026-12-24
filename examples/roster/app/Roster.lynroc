@@ -94,7 +94,7 @@ save! = |form| {
     ends = Lyn.get_str(form, "ends", "")
     rest = Lyn.get_int(form, "rest", 0)
     id = Lyn.int(Lyn.get_int(form, "id", 0))
-    good = Db.scalar!("SELECT date(?1) = ?1 AND strftime('%H:%M', ?2) = ?2 AND strftime('%H:%M', ?3) = ?3", [Lyn.str(day), Lyn.str(starts), Lyn.str(ends)])
+    good = Db.scalar!("SELECT date(?1, '+0 days') = ?1 AND strftime('%H:%M', ?2) = ?2 AND strftime('%H:%M', ?3) = ?3", [Lyn.str(day), Lyn.str(starts), Lyn.str(ends)])
     if !good.truthy() or starts == ends { return Lyn.throw!(422, "This needs a day and two times.") }
     if rest < 0 or rest > 180 { return Lyn.throw!(422, "0 to 180 minutes of rest, please.") }
     department = Db.scalar!("SELECT id FROM departments WHERE id = ?", [form.get("department_id")])
@@ -179,7 +179,7 @@ requests! = |{}| Db.query!("SELECT l.id, l.first, l.last, l.kind, l.reason, l.st
 ask! : Str, Str, Str, Str => Val
 ask! = |first, last, kind, reason| {
     if !["holiday", "sick", "other"].contains(kind) { return Lyn.throw!(422, "What kind of leave?") }
-    if !Db.scalar!("SELECT date(?1) = ?1 AND date(?2) = ?2 AND ?1 <= ?2 AND ?1 >= date('now')", [Lyn.str(first), Lyn.str(last)]).truthy() { return Lyn.throw!(422, "From which day to which, from today on?") }
+    if !Db.scalar!("SELECT date(?1, '+0 days') = ?1 AND date(?2, '+0 days') = ?2 AND ?1 <= ?2 AND ?1 >= date('now')", [Lyn.str(first), Lyn.str(last)]).truthy() { return Lyn.throw!(422, "From which day to which, from today on?") }
     if reason.count_utf8_bytes() > 500 { return Lyn.throw!(422, "A shorter reason, please.") }
     _ = Db.insert!("INSERT INTO leave (user_id, first, last, kind, reason) VALUES (?, ?, ?, ?, ?)", [Auth.user!({}).get("id"), Lyn.str(first), Lyn.str(last), Lyn.str(kind), Lyn.str(reason.trim())])
     requests!({})
