@@ -8,5 +8,6 @@
 #define LYN_EXT            "." LYN_EXT_NAME
 #define LYN_EXT_SHORT      "." LYN_EXT_SHORT_NAME
 #define LYN_TOOL           "lynroc"
+#define LYN_FILES_UPPER    false              /* do the files of pages begin with a capital? */
 
 #endif

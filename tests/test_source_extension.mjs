@@ -88,11 +88,12 @@ for (const extension of ['roc', '.lroc', 'LROC', 7, ['lroc'], '', '../lroc']) {
 
 // New projects and the kit, in the terminal
 const fresh = name => { const dir = path.join(TMP, name); fs.rmSync(dir, { recursive: true, force: true }); return dir; };
+const STARTER = ['account', 'components/tickets', 'pages/dashboard', 'pages/index', 'pages/layout', 'pages/login', 'pages/notfound', 'pages/register'];
 const KEYS = ['name', 'sources', 'pages', 'components', 'extension', 'public'];
 for (const [args, extension] of [[[], 'lynroc'], [['--ext=lroc'], 'lroc'], [['--ext', 'lroc'], 'lroc'], [['--ext=lynroc'], 'lynroc']]) {
   const dir = fresh('ext-new'), made = await run(['new', dir, ...args]);
   const config = JSON.parse(fs.readFileSync(path.join(dir, 'lyn.json'), 'utf8'));
-  same([made.code, files(dir), config.extension, Object.keys(config).slice(0, 6)], [0, ['components/tickets', 'pages/index', 'pages/layout'].map(f => `ui/${f}.${extension}`), extension, KEYS], `lynroc new ${args.join(' ')}`);
+  same([made.code, files(dir), config.extension, Object.keys(config).slice(0, 6)], [0, STARTER.map(f => `ui/${f}.${extension}`), extension, KEYS], `lynroc new ${args.join(' ')}`);
   const says = fs.readFileSync(path.join(dir, `ui/pages/index.${extension}`), 'utf8')+ fs.readFileSync(path.join(dir, `ui/components/tickets.${extension}`), 'utf8');
   same([...new Set(says.match(/\.(lynroc|lroc)\b/g))], [`.${extension}`], 'its texts name the files as they are');
 }
@@ -105,7 +106,7 @@ await run(['new', '--ext=lroc', mine]);
 await run(['ui:add', 'Badge', mine]);
 fs.writeFileSync(path.join(mine, 'lyn.json'), fs.readFileSync(path.join(mine, 'lyn.json'), 'utf8').replace('"extension": "lroc"', '"extension": "lynroc"'));
 const second = await run(['ui:add', 'Badge', mine]);
-same([second.code, second.out.includes('Badge.lroc is already there'), files(mine)], [1, true, ['ui/components/Badge.lroc', 'ui/components/tickets.lroc', 'ui/pages/index.lroc', 'ui/pages/layout.lroc']], 'no second file beside the first');
+same([second.code, second.out.includes('Badge.lroc is already there'), files(mine)], [1, true, [...STARTER.map(f => `ui/${f}.lroc`), 'ui/components/Badge.lroc'].sort()], 'no second file beside the first');
 fs.writeFileSync(path.join(mine, 'lyn.json'), fs.readFileSync(path.join(mine, 'lyn.json'), 'utf8').replace('"extension": "lynroc"', '"extension": "lroc"'));
 
 // Studio's generators
@@ -132,7 +133,7 @@ try {
   same(await studio('ui/remote/install', { repo: 'some/kit', file: 'components/Chip.lynroc' }), [200, 'ui/components/Chip.lroc'], 'the ending of the project counts, not the one in the repository');
   same(await studio('ui/remote/install', { repo: 'some/kit', file: 'components/Tag/Tag.lroc' }), [200, 'ui/components/Tag.lroc'], 'a .lroc file of a repository');
   same((await studio('ui/remote/install', { repo: 'some/kit', file: 'components/Chip.roc' }))[0], 422, 'another file isn\'t installed');
-  same(files(mine), ['ui/components/Badge.lynroc', 'ui/components/Chip.lroc', 'ui/components/DataTable.lroc', 'ui/components/Tag.lroc', 'ui/components/tickets.lroc', 'ui/pages/gadgets.lroc', 'ui/pages/index.lroc', 'ui/pages/layout.lroc'], 'one file each');
+  same(files(mine), [...STARTER.map(f => `ui/${f}.lroc`), 'ui/components/Badge.lynroc', ...['Chip', 'DataTable', 'Tag'].map(f => `ui/components/${f}.lroc`), 'ui/pages/gadgets.lroc'].sort(), 'one file each');
 } finally { await s.stop(); }
 const whole = await run(['check', mine]);
 same(whole.code, 0, `the project with all that: ${whole.out}`);

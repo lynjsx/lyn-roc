@@ -41,15 +41,37 @@ order_tickets! = |quantity| {
 
 ## Start
 
-You need [Roc 0.1.0](https://github.com/roc-lang/roc/releases/tag/0.1.0), exactly this version, a C compiler, `make` and SQLite. It is tested on macOS with Apple silicon and on Linux (x86-64).
+You need git, a C compiler, `make`, SQLite 3 with its header, and [Roc](https://www.roc-lang.org) **0.1.0**, exactly [this release](https://github.com/roc-lang/roc/releases/tag/0.1.0): Roc changes from version to version, and other ones haven't been tried.
 
 ```bash
-make
-./bin/lynroc new my-app
-./bin/lynroc serve my-app     # http://127.0.0.1:8080
-./bin/lynroc check my-app
-./bin/lynroc build my-app     # a program that runs without Roc, in my-app/build/
+sudo apt install git curl build-essential libsqlite3-dev        # Ubuntu, Debian
+xcode-select --install                                          # macOS: it has all of them
 ```
+
+```bash
+# Roc: linux_arm64, linux_x86_64, macos_apple_silicon or macos_x86_64
+roc=roc-linux_x86_64-0.1.0
+curl -fLO "https://github.com/roc-lang/roc/releases/download/0.1.0/$roc.tar.gz"
+mkdir -p roc-0.1.0 && tar xzf "$roc.tar.gz" -C roc-0.1.0 --strip-components=1
+export PATH="$PWD/roc-0.1.0:$PATH"
+roc version                                                     # Roc compiler version 0.1.0
+```
+
+Then:
+
+```bash
+git clone https://github.com/lynjsx/lyn-roc
+make -C lyn-roc                       # lyn-roc/bin/lynroc
+export PATH="$PWD/lyn-roc/bin:$PATH"  # so that lynroc is a command in this terminal
+lynroc new my-app                     # beside lyn-roc, not in it
+cd my-app
+lynroc migrate
+lynroc serve                          # http://127.0.0.1:8080
+```
+
+The new app has a page, sign-up at `/register`, sign-in and a dashboard. `lynroc new my-app --saas` adds projects and settings for each account; `--minimal` is one page, `--api` addresses without pages. `lynroc check` names mistakes, `lynroc build` makes a program that runs without Roc, in `build/`.
+
+It is tested on macOS with Apple silicon and on Linux (x86-64; on ARM a new app was tried).
 
 Then read [Getting started](docs/getting-started.md), or all [guides](docs/README.md).
 

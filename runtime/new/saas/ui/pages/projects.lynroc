@@ -1,0 +1,44 @@
+# Who is signed in: every statement below asks for it, so nobody sees or changes the projects of somebody else
+me! : {} => Val
+me! = |{}| Auth.user!({}).get("id")
+
+my_projects! : {} => Val
+my_projects! = |{}| Db.query!("SELECT id, name, created_at FROM projects WHERE user_id = ? ORDER BY id DESC", [me!({})])
+
+# @Auth
+Projects! : Val => Html
+Projects! = |_props| {
+    list = State.use!("list", my_projects!({}))
+    name = State.use!("name", "")
+    Lyn.page_title!("Projects")
+    <section>
+        <h1>Your projects</h1>
+        <form onSubmit={|e| { e.preventDefault(); $list = add_project!(name); $name = "" }}>
+            <label>Name <input type="text" name="name" required maxlength="200" value={name} onInput={|e| { $name = e.target.value }} /></label>
+            <button type="submit">Add</button>
+        </form>
+        {if list.len() == 0 { <p>None yet.</p> } else { "" }}
+        <ul>
+            {list.map(|p| <li key={p.get("id")}>{p.get("name")}{" "}<button type="button" onClick={|| { $list = delete_project!(p.get("id")) }}>Delete</button></li>)}
+        </ul>
+        <p><a href="/dashboard">Dashboard</a></p>
+    </section>
+}
+
+# @Rpc
+# @Auth
+# @RateLimit(60, 60)
+add_project! : Str => Val
+add_project! = |name| {
+    if name.trim().is_empty() or name.count_utf8_bytes() > 200 { return Lyn.throw!(422, "A project has a name of up to 200 characters") }
+    _ = Db.insert!("INSERT INTO projects (user_id, name) VALUES (?, ?)", [me!({}), Lyn.str(name.trim())])
+    my_projects!({})
+}
+
+# @Rpc
+# @Auth
+delete_project! : I64 => Val
+delete_project! = |id| {
+    if Db.exec!("DELETE FROM projects WHERE id = ? AND user_id = ?", [Lyn.int(id), me!({})]) != 1 { return Lyn.throw!(404, "You have no such project") }
+    my_projects!({})
+}

@@ -1,0 +1,48 @@
+# Signing up, in and out. The accounts are in the table users, which a file in database/migrations makes. "auth" in lyn.json
+# names it, so every request looks its account up again.
+
+# These give what the page shows: a sentence that says what is wrong, or "" when it went well.
+
+# @Rpc
+# @Public
+# @RateLimit(10, 300)
+register! : Str, Str, Str => Str
+register! = |name, email, password| {
+    address = email.trim().with_ascii_lowercased()
+    if name.trim().is_empty() or name.count_utf8_bytes() > 80 { return "A name of up to 80 characters, please" }
+    if !is_address(address) { return "That isn't an email address" }
+    if password.count_utf8_bytes() < 8 or password.count_utf8_bytes() > 200 { return "The password needs 8 characters or more" }
+
+    hash = Auth.hash_password!(password) # before the look: it takes as long when the account is there already
+    if !Db.one!("SELECT id FROM users WHERE email = ?", [Lyn.str(address)]).is_null() { return "There is an account with this email already. Sign in instead" }
+    id = Db.insert!("INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)", [Lyn.str(name.trim()), Lyn.str(address), Lyn.str(hash)])
+    Auth.login!(Db.one!("SELECT * FROM users WHERE id = ?", [Lyn.int(id)]))
+    ""
+}
+
+# @Rpc
+# @Public
+# @RateLimit(10, 300)
+sign_in! : Str, Str => Str
+sign_in! = |email, password| {
+    user = Db.one!("SELECT * FROM users WHERE email = ?", [Lyn.str(email.trim().with_ascii_lowercased())])
+    # Without an account it takes as long, so that the time doesn't tell which accounts exist
+    if !Auth.verify_password!(password, user.get("password_hash")) { return "Wrong email or password" }
+    Auth.login!(user)
+    ""
+}
+
+# @Rpc
+# @Public
+sign_out! : {} => {}
+sign_out! = |{}| Auth.logout!({})
+
+# Something, one @, and a dot after it; a mail to it is the only real check
+is_address : Str -> Bool
+is_address = |address| {
+    if address.count_utf8_bytes() > 200 or address.contains(" ") { return False }
+    match address.split_on("@") {
+        [name, host] => !name.is_empty() and host.contains(".") and !host.starts_with(".") and !host.ends_with(".")
+        _ => False
+    }
+}

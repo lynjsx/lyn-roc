@@ -4,7 +4,9 @@
 
 ## Files and commands
 - `ui/**/*.lynroc`, pages in `ui/pages`, settings in `lyn.json`, SQL in `database/migrations/*.sql` (undo under `-- down`), files for everybody in `public/`
-- `lynroc new|serve|check|build|list|compile|migrate|queue:work|queue:stats|schedule:list|ui:list|ui:add|clear|lsp`
+- `lynroc new <dir> [--minimal|--api|--saas]`, `lynroc serve|check|build|list|compile|clear|lsp|version|help`
+- `lynroc migrate|migrate:rollback|migrate:status|make:page|make:component|make:migration`, `lynroc make:crud Product name:string price:float [--public]` (signed-in accounts may open it unless `--public`)
+- `lynroc queue:work|queue:stats|queue:failed|schedule:list|schedule:run|ui:list|ui:add <Name>|ui:add --all`
 
 ## Lines above a function (`# @...`)
 - `@Page("/jobs/{id}")`, `@Layout`, `@NoLayout`, `@NotFound`: `Name! : Val => Html`

@@ -20,7 +20,7 @@ endif
 C_SRCS    := $(filter-out src/main.c src/lyn_bridge.c,$(wildcard src/*.c))
 C_OBJS    := $(patsubst src/%.c,$(O)/obj/%.o,$(C_SRCS)) $(O)/obj/lyn_runtime_files.o
 C_HDRS    := $(wildcard src/*.h)
-RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/ui runtime/port -type f ! -name .DS_Store)) $(wildcard platform/*.roc)
+RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/make runtime/ui runtime/port -type f ! -name .DS_Store)) $(wildcard platform/*.roc)
 
 .PHONY: all clean test coverage check-demos
 

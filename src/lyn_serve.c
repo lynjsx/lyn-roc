@@ -16,6 +16,7 @@
 #include "lyn_core.h"
 #include "lyn_devtools.h"
 #include "lyn_http.h"
+#include "lyn_make.h"
 #include "lyn_project.h"
 #include "lyn_roc.h"
 #include "lyn_worker.h"
@@ -130,6 +131,17 @@ static bool replaced(const LynDb *db, Replaced *before) {
 
 /* ---------------- The worker ---------------- */
 
+/* Tables that aren't there yet are the first thing a new app trips over */
+static void say_pending(const LynApp *app) {
+    LynVal *all = app->paths->database[0] ? lyn_migrate_dir_status(app->db, app->paths->migrations) : NULL;
+    int n = 0;
+    for (size_t i = 0; i < lyn_arr_len(all); i++) n += strcmp(lyn_obj_get_str(lyn_arr_get(all, i), "status", ""), "ran") != 0;
+    char *tool = lyn_command_name(); /* (a built app is a program of its own) */
+    if (n) fprintf(stderr, "[lyn] %d migration%s run yet: %s migrate\n", n, n == 1 ? " hasn't" : "s haven't", tool);
+    free(tool);
+    lyn_free(all);
+}
+
 /* ready: a byte goes here when the app answers. alive: closed when the parent is gone. again: this isn't the first
  * worker; in development an app that doesn't compile then shows its errors in the browser until it does.
  * jobs_at: jobs and scheduled tasks wait until then (now_ms). */
@@ -144,6 +156,7 @@ static int worker(const char *dir, int listen_fd, int ready, int alive, bool aga
         if (!app) return EXIT_NO_START;
     } else lyn_free(errors);
     bool dev = !lyn_env_is_prod(&app->env);
+    if (!again) say_pending(app);
     lyn_activity_keep(app);
     app->schedule.begun = g_begun;
     app->life = g_life;
@@ -441,6 +454,28 @@ int lyn_queue_work(const char *dir, bool once) {
     while ((code = work_queue(dir, once, &done)) == EXIT_RELOAD) lyn_paths_quiet();
     if (code == 0) printf("%d job%s done\n", done, done == 1 ? "" : "s");
     return code;
+}
+
+int lyn_schedule_run_due(const char *dir) {
+    LynVal *errors = NULL;
+    LynApp *app = lyn_app_load(dir, &errors);
+    if (!app) lyn_print_errors(errors);
+    lyn_free(errors);
+    if (!app) return 1;
+    int ran = 0, failed = 0;
+    char *name, err[512];
+    size_t index = 0;
+    double ms = 0;
+    lyn_activity_keep(app);
+    for (int64_t now = (int64_t)time(NULL); (name = lyn_schedule_due(&app->schedule, now, &index)); ran++) {
+        bool ok = lyn_run_task(app, index, name, -1, &ms, err, sizeof(err)); /* (it says itself why it failed) */
+        printf("%s %s\n", ok ? "ran   " : "failed", name);
+        failed += !ok;
+        free(name);
+    }
+    if (!ran) puts(app->schedule.count ? "Nothing is due in this minute" : "No scheduled tasks");
+    lyn_app_free(app);
+    return failed ? 1 : 0;
 }
 
 int lyn_schedule_run(const char *dir, const char *id, int out) {

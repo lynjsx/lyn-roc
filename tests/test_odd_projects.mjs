@@ -41,6 +41,7 @@ check((await run(['clear', path.join(TMP, 'odd-nowhere')])).code !== 0, 'a folde
 const bare = path.join(TMP, 'odd-bare');
 fs.rmSync(bare, { recursive: true, force: true });
 fs.mkdirSync(bare);
+fs.writeFileSync(path.join(bare, 'lyn.json'), '{}');
 const empty = await run(['check', bare]);
 check(empty.code !== 0 && empty.out.includes('There is no .lynroc or .lroc file in this project'), 'an empty folder is no app', empty.out);
 fs.writeFileSync(path.join(bare, 'One.lynroc'), 'one = 1\n');
