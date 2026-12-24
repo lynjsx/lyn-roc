@@ -130,6 +130,37 @@ if (process.getuid && process.getuid() !== 0) {
   same([r.code, r.out.includes(`tmp/lyn/bin/`), r.out.includes("can't be deleted")], [1, true, true], `a file that can't be deleted is named: ${r.out}`);
 }
 
+if (process.getuid && process.getuid() !== 0) {
+  const s = shop({ cache: 'tmp/lyn' }), at = path.join(s.dir, 'tmp/lyn'), mail = path.join(at, 'studio/mail');
+  write(at, MADE);
+  fs.chmodSync(mail, 0);
+  const r = await clear(s.dir);
+  fs.chmodSync(mail, 0o700);
+  same([r.code, r.out.includes(`tmp/lyn/studio/mail can't be deleted`), files(at)], [1, true, MADE.filter(f => /^studio\/mail/.test(f))], `a folder that can't be read is named, and the rest goes: ${r.out}`);
+  const t = shop(), own = path.join(t.dir, '.lyn-cache');
+  write(own, MADE);
+  fs.chmodSync(path.join(own, 'studio/mail'), 0);
+  const q = await clear(t.dir);
+  fs.chmodSync(path.join(own, 'studio/mail'), 0o700);
+  same([q.code, q.out.includes(`.lyn-cache/studio/mail can't be deleted`), files(own)], [1, true, MADE.filter(f => /^studio\/mail/.test(f))], `in .lyn-cache too: ${q.out}`);
+}
+{ /* no folder at all, and one that can't be looked into or found */
+  const s = shop({ cache: 'notes.txt' });
+  write(s.dir, ['notes.txt']);
+  const before = all(s.up), r = await clear(s.dir);
+  same([r.code, r.out.includes("notes.txt can't be deleted"), changed(before, all(s.up))], [1, true, []], `the cache folder is a file: ${r.out}`);
+  const t = shop();
+  fs.symlinkSync('.lyn-cache', path.join(t.dir, '.lyn-cache'));
+  const was = all(t.up), q = await clear(t.dir);
+  same([q.code, q.out.includes(".lyn-cache can't be deleted"), changed(was, all(t.up))], [1, true, []], `a link to itself: ${q.out}`);
+  const u = shop({ cache: 'notes.txt/cache' });
+  write(u.dir, ['notes.txt']);
+  const is = all(u.up), p = await clear(u.dir);
+  same([p.code, p.out, changed(is, all(u.up))], [0, '', []], `a cache folder below a file, so that there is none: ${p.out}`);
+  const none = await clear(path.join(u.up, 'no-app'));
+  same([none.code, /[Nn]o folder|There is no/.test(none.out)], [1, true], `no app: ${none.out}`);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // A real app: it runs after clear, and a build deletes nothing of it either, also when the cache folder is the app's
 // ---------------------------------------------------------------------------------------------------------------------
