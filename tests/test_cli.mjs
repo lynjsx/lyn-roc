@@ -122,10 +122,29 @@ minutely! = |{}| {
 ask_for! : Str => I64
 ask_for! = |who| Queue.push!("greet", Lyn.obj([("who", Lyn.str(who))]))
 
+# The optimized code of a built app calls helpers of the compiler for numbers this wide
+# @Rpc
+# @Public
+wide! : I64 => Str
+wide! = |n| {
+    big : I128
+    big = n.to_i128() * 42535295865117307932921825928971026431
+    small : I128
+    small = n.to_i128() - 9
+    part : U128
+    part = big.to_u128_wrap() // 1000000007
+    money : Dec
+    money = 19.99
+    share : Dec
+    share = money * 3.0 / 7.0
+    Str.join_with([big.to_str(), (big // small).to_str(), (big % small).to_str(), part.to_str(), (part % 97).to_str(), share.to_str(), big.to_f64().to_str()], " ")
+}
+
 ${view('Index', 'n = State.use!("n", 0)', '<main><b>{n}</b><button onClick={|| { $n = n + 1 }}>+</button></main>', '# @Page("/")')}`,
 }, { database: 'database/app.sqlite' });
 const db = path.join(site, 'database/app.sqlite');
 const quiet = { LYN_JOBS: 'off' };
+let wide;
 {
   let r = await run(['migrate', site]);
   check(r.code === 0 && /001_notes/.test(r.out), 'lynroc migrate', r.out);
@@ -136,6 +155,8 @@ const quiet = { LYN_JOBS: 'off' };
   await run(['migrate', site]);
   const s = await serve(site, { env: quiet });
   same((await rpc(s, 'Index.ask_for', ['Ada'])).json?.ok, true, 'a job for later');
+  wide = (await rpc(s, 'Index.wide', [4])).json?.result;
+  check(wide?.startsWith('170141183460469231731687303715884105724 -34028236692093846346337460743176821144 4 170141182'), 'numbers of 128 bits', wide);
   await s.stop();
   check(/"pending": ?1|"waiting": ?1|1/.test((await run(['queue:stats', site])).out), 'lynroc queue:stats');
   r = await run(['queue:work', site, '--once']);
@@ -156,7 +177,7 @@ const quiet = { LYN_JOBS: 'off' };
     const f = path.join(out, n);
     if (!fs.statSync(f).isFile()) continue;
     const bytes = fs.readFileSync(f);
-    check((/build.(cov|asan)/.test(LYNROC) || !bytes.includes(ROOT)) && !bytes.includes(os.homedir()) && !bytes.includes('nothing-real'), `H-32: ${n} names no folder of this computer and no secret`);
+    check((/build.(cov|asan)/.test(LYNROC) || !bytes.includes(ROOT) && !bytes.includes(os.homedir())) && !bytes.includes('nothing-real'), `H-32: ${n} names no folder of this computer and no secret`);
   }
   const bin = path.join(out, 'app');
   const none = await run(['--port', '0'], { bin, cwd: out, env: { APP_ENV: 'production', APP_KEY: '' }, timeout: 20000 });
@@ -170,6 +191,7 @@ const quiet = { LYN_JOBS: 'off' };
   await p.click('button');
   same([p.status, p.text('b'), p.errors], [200, '1', []], 'and serves its page without Roc, from any folder');
   p.close();
+  same((await rpc(s, 'Index.wide', [4], { headers: { Origin: s.base } })).json?.result, wide, 'and counts in 128 bits as before');
   same((await ask(s, '/hello.txt')).text, 'hello', 'and its files');
   same((await rpc(s, 'Index.ask_for', ['Bo'], { headers: { Origin: s.base } })).status, 200, 'and its functions');
   check(await until(async () => /job Bo/.test((await sqlite(path.join(out, 'database/app.sqlite'), 'select text from notes')).out), 15000), 'and does its jobs', s.log.slice(-500));

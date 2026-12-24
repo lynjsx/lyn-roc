@@ -1,7 +1,7 @@
 // Lyn Studio and the Admin Console opened as pages, every tab and every entry of them; what Studio writes; its component graph.
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, ask, check, done, open, run, same, serve, view } from './lib.mjs';
+import { app, ask, check, done, hub, open, run, same, serve, view } from './lib.mjs';
 
 const dir = app('tools', {
   'database/migrations/001_products.sql': 'CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, password_hash TEXT);\nINSERT INTO products VALUES (1, \'Tea <b>\', \'HASH-1\');\n-- down\nDROP TABLE products;\n',
@@ -56,7 +56,8 @@ mailThem! = |payload| payload
 `,
 }, { database: 'database/app.sqlite', auth: { table: 'users' } });
 same((await run(['migrate', dir])).code, 0, 'migrate');
-const s = await serve(dir, { env: { LYN_JOBS: 'off' } });
+// (what the real GitHub answers is no part of the test: it refuses who asks too often)
+const s = await serve(dir, { env: { LYN_JOBS: 'off', ...hub('tools').env } });
 
 /** Clicks every tab, and every entry beside it; the page asks for data each time */
 async function everywhere(p, name) {

@@ -127,7 +127,7 @@ static bool is_loopback(Text t) {
     s[t.n] = '\0';
     /* 010 is 8 to some programs and 10 to others, and not every inet_pton refuses it */
     const char *colon = strrchr(s, ':'), *part = colon ? colon + 1 : s;
-    for (bool dots = strchr(part, '.') != NULL; dots && part; part = strchr(part, '.'), part += part != NULL)
+    for (bool dots = strchr(part, '.') != NULL; dots && part; part = strchr(part, '.'), part = part ? part + 1 : NULL)
         if (part[0] == '0' && isdigit((unsigned char)part[1])) return false;
     if (inet_pton(AF_INET, s, a) == 1) return a[0] == 127;
     if (inet_pton(AF_INET6, s, a) != 1) return false;
