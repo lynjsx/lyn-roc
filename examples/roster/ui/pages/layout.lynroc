@@ -35,7 +35,8 @@ Login! = |_props| {
     Lyn.page_title!("Sign in")
     if !Auth.user!({}).is_null() { Http.redirect!("/") }
     email = State.use!("email", "maya@roster.example")
-    password = State.use!("password", "")
+    demo = Accounts.demo_password!({})
+    password = State.use!("password", demo)
     <div class="login-card">
         <h1>Roster</h1>
         <form class="stack" onSubmit={|e| { e.preventDefault(); _ = Accounts.sign_in!(email, password); navigate("/", { reload: True }) }}>
@@ -43,6 +44,7 @@ Login! = |_props| {
             <label class="field"><span>Password</span><input type="password" value={password} onInput={|e| { $password = e.target.value }} required /></label>
             <button type="submit" class="btn btn-primary btn-block">Sign in</button>
         </form>
-        <p class="small muted">Maya writes the roster; Tom, Ines, Sam and Lea work by it: {"<first name>@roster.example"}. The password is DEMO_PASSWORD of .env, or it stands in the log of the server.</p>
+        <p class="small muted">Maya writes the roster; Tom, Ines, Sam and Lea work by it: {"<first name>@roster.example"}. {if demo == "" { "The password is DEMO_PASSWORD of .env, or it stands in the log of the server." } else { "The password of all is ${demo}." }}</p>
+        {if demo == "" { "" } else { <div class="row-actions" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px">{["Maya", "Tom", "Ines", "Sam", "Lea"].map(|n| <button key={n} type="button" class="btn btn-sm" onClick={|| { $email = "${n.with_ascii_lowercased()}@roster.example"; $password = demo }}>{n}</button>)}</div> }}
     </div>
 }

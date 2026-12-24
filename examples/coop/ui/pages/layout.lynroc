@@ -37,7 +37,8 @@ Login! = |_props| {
     join = State.use!("join", False)
     name = State.use!("name", "")
     email = State.use!("email", "maya@coop.example")
-    password = State.use!("password", "")
+    demo = Accounts.demo_password!({})
+    password = State.use!("password", demo)
     <div class="auth-card">
         <h1>{if join.truthy() { "Join the coop" } else { "Coop" }}</h1>
         <form onSubmit={|e| { e.preventDefault(); _ = if join.truthy() { Accounts.apply!(name, email, password) } else { Accounts.sign_in!(email, password) }; navigate("/", { reload: True }) }}>
@@ -46,6 +47,7 @@ Login! = |_props| {
             <label class="field"><span>Password</span><input type="password" value={password} onInput={|e| { $password = e.target.value }} required /></label>
             <div class="row-actions"><button type="submit" class="btn btn-primary">{if join.truthy() { "Apply" } else { "Sign in" }}</button><button type="button" class="btn" onClick={|| { $join = !join.truthy(); $email = "" }}>{if join.truthy() { "I have an account" } else { "Join" }}</button></div>
         </form>
-        <p class="muted">Maya leads, Omar has the cash desk, Lina decides about loans, Ramon and Dina sit in the board, Carla and Ben are members, Nico waits: {"<first name>@coop.example"}. The password is DEMO_PASSWORD of .env, or it stands in the log of the server.</p>
+        <p class="muted">Maya leads, Omar has the cash desk, Lina decides about loans, Ramon and Dina sit in the board, Carla and Ben are members, Nico waits: {"<first name>@coop.example"}. {if demo == "" { "The password is DEMO_PASSWORD of .env, or it stands in the log of the server." } else { "The password of all is ${demo}." }}</p>
+        {if demo == "" { "" } else { <div class="row-actions" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px">{["Maya", "Omar", "Lina", "Ramon", "Dina", "Carla", "Ben", "Nico"].map(|n| <button key={n} type="button" class="btn btn-sm" onClick={|| { $email = "${n.with_ascii_lowercased()}@coop.example"; $password = demo }}>{n}</button>)}</div> }}
     </div>
 }

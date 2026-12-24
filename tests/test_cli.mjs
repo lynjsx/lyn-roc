@@ -14,7 +14,7 @@ for (const [args, says] of [[['nonsense'], /nonsense/], [['serve', '--prot=1'], 
   const r = await run(args);
   check(r.code !== 0 && says.test(r.out), `lynroc ${args.join(' ')}`.replace(TMP, '...'), r.out.slice(0, 300));
 }
-check(/^lynroc 0\.1\.0/.test((await run(['version'])).out), 'lynroc version');
+check(/^lynroc 0\.1\.1/.test((await run(['version'])).out), 'lynroc version');
 
 // ---- lynroc new, and the kit ----
 {

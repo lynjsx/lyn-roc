@@ -19,6 +19,10 @@ start! = |{}| {
     if given == "" { Lyn.log!("The password of all accounts is ${password}. Choose one with DEMO_PASSWORD in .env") }
 }
 
+# A public demo sets DEMO_LOGIN=on: then the sign-in page shows the password of all accounts, DEMO_PASSWORD
+demo_password! : {} => Str
+demo_password! = |{}| if Env.get!("DEMO_LOGIN", "") == "on" { Env.get!("DEMO_PASSWORD", "") } else { "" }
+
 # @Rpc
 # @Public
 # @RateLimit(10, 60)

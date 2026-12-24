@@ -21,6 +21,26 @@ async function withAccounts(name, host) {
   return s;
 }
 
+// A public demo: DEMO_LOGIN=on shows the password of the accounts, and only then
+for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.example'], ['coop', 'coop.example']]) {
+  const dir = example(name), env = { DEMO_PASSWORD: 'the shown word', LYN_JOBS: 'off', APP_ENV: 'production', APP_KEY: 'zq8f3nVx0LwT7pRk2HsYb5JcEu9GmDa1' };
+  await run(['migrate', dir], { env });
+  let s = await serve(dir, { env });
+  check(!(await ask(s, '/login')).text.includes('the shown word'), `${name}: the sign-in page keeps the password for itself`);
+  await s.stop();
+  s = await serve(dir, { env: { ...env, DEMO_LOGIN: 'on' } });
+  const p = await open(s, '/login');
+  same(p.find('[type=password]').value, 'the shown word', `${name}: a public demo fills it in`);
+  const other = p.all('button').filter(b => /^[A-Z][a-z]+$/.test(b.textContent) && b.textContent !== 'Join')[1];
+  await p.click(other);
+  same([p.find('[type=email]').value, p.find('[type=password]').value], [`${other.textContent.toLowerCase()}@${host}`, 'the shown word'], `${name}: another account at a press`);
+  same(p.errors, [], `${name}: no errors on the sign-in page`);
+  const r = await rpc(s, 'Accounts.sign_in', [p.find('[type=email]').value, p.find('[type=password]').value]);
+  same(r.status, 200, `${name}: and that one gets in`);
+  p.close();
+  await s.stop();
+}
+
 { // ---- showcase ----
   const s = await serve(example('showcase'));
   const p = await open(s, '/');
