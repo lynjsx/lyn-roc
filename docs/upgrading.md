@@ -1,5 +1,9 @@
 # Changes for existing apps
 
+## 0.2.1
+
+- **Security: a zero character in a text cut the page off.** Whoever could store a text, such as a comment, could hide everything behind it from all visitors, buttons too: Lyn's server took the page as ended there. Now the character is left out when a page is made. Nothing to change in an app.
+
 ## 0.2.0
 
 - **`lynroc clear` never deletes the app.** With a `cache` in `lyn.json` that is the app's own folder, or has something of the app in

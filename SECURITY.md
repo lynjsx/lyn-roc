@@ -1,6 +1,6 @@
 # Security policy
 
-Lyn Roc 0.2.0 is **incubating: early, not security-reviewed, may change**.
+Lyn Roc 0.2.1 is **incubating: early, not security-reviewed, may change**.
 
 ## Reporting a vulnerability
 

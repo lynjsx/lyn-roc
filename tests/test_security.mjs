@@ -23,6 +23,8 @@ const dir = app('security', {
     </main>`, 'r = State.use!("r", "")\n    q = Http.query!("q")'),
   'ui/pages/private.lynroc': page('Staff', '/staff', ['@Auth("staff", "admin")']) + page('Members', '/members', ['@Auth']) + page('Reports', '/reports', ['@Permission("reports.see")'])
     + page('Busy', '/busy', ['@RateLimit(3, 60)']) + page('Broken', '/broken', [], '<p>{broken}</p>', 'broken = if Http.query!("ok") == "1" { "fine" } else { crash "secret detail" }'),
+  'ui/pages/zero.lynroc': page('Zero', '/zero', [], '<main><p title={kept}>{kept}</p>{Html.raw("<i>${made}</i>")}<b>behind it</b></main>', `kept = Db.scalar!("SELECT 'a' || char(0) || 'b<'", [])
+    made = Str.from_utf8_lossy([99, 0, 100])`),
   'ui/pages/leak.lynroc': page('Leak', '/leak', [], '<p>[{q}] [{name}]</p>', `q = Http.query!("q")
     row = Db.one!("SELECT name FROM users WHERE id = 1 AND ? = 'yes'", ["no"])
     name = if q == "name" { "private-name" } else { Lyn.get_str(row, "name", "nobody") }`),
@@ -89,6 +91,10 @@ try {
   check(first.text.includes('[name] [private-name]'), 'the first visitor', first.text);
   const second = await ask(s, '/leak');
   check(second.text.includes('[] [nobody]'), 'nothing of the first visitor is left for the second', second.text.match(/<p>.*<\/p>/)?.[0]);
+
+  // ---- a character that ends a text in C: whoever could store one would cut the page off for everybody ----
+  const zero = (await ask(s, '/zero')).text;
+  check(/<p title="a(b&lt;)?">ab&lt;<\/p><i>cd<\/i><b>behind it<\/b><\/main>/.test(zero) && zero.includes('</html>'), 'a page is whole behind a zero character', zero.slice(0, 400));
 
   // ---- what the browser may call ----
   same((await rpc(s, 'Actions.openOne')).json, { ok: true, result: 'ran openOne' }, 'a function that browser code calls answers');

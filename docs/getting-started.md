@@ -1,6 +1,6 @@
 # Getting started
 
-Lyn Roc is version 0.2.0 and **incubating: early, not security-reviewed, may change**.
+Lyn Roc is version 0.2.1 and **incubating: early, not security-reviewed, may change**.
 
 ## What you need
 
