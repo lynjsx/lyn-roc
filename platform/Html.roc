@@ -20,17 +20,17 @@ Html := [Markup(Str)].{
     out : Html -> Str
     out = |h| match h { Markup(s) => s }
 
-    ## Lyn marks places in markup with the characters 1 to 3, which no page can have.
+    ## Lyn marks places in markup with the characters 1 to 3, which no page can have. A page would end at a 0.
     clean : Str -> Str
     clean = |s| {
         bytes = s.to_utf8()
-        if bytes.any(|b| b >= 1 and b <= 3) { Str.from_utf8_lossy(bytes.drop_if(|b| b >= 1 and b <= 3)) } else { s }
+        if bytes.any(|b| b <= 3) { Str.from_utf8_lossy(bytes.drop_if(|b| b <= 3)) } else { s }
     }
 
     escape : Str -> Str
     escape = |s| {
         bytes = s.to_utf8()
-        if !bytes.any(|b| b == 38 or b == 60 or b == 62 or b == 34 or b == 39 or (b >= 1 and b <= 3)) { return s }
+        if !bytes.any(|b| b == 38 or b == 60 or b == 62 or b == 34 or b == 39 or (b <= 3)) { return s }
         var $out = List.with_capacity(bytes.len() + 32)
         for b in bytes {
             if b == 38 {
@@ -43,7 +43,7 @@ Html := [Markup(Str)].{
                 $out = $out.append(38).append(113).append(117).append(111).append(116).append(59)
             } else if b == 39 {
                 $out = $out.append(38).append(35).append(51).append(57).append(59)
-            } else if b == 0 or b > 3 {
+            } else if b > 3 {
                 $out = $out.append(b)
             }
         }
